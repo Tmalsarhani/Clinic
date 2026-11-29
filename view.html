@@ -143,7 +143,7 @@ function renderGrid(y,m,fd){
   let cells=""; const firstWd=new Date(`${y}-${String(m+1).padStart(2,"0")}-01`).getDay();
   const pad=firstWd<=4?firstWd:0; for(let i=0;i<pad;i++) cells+=`<div class="gc empty"></div>`;
   const ord="am pm nextAm evening";
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = (d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`)(new Date()); /* التاريخ المحلي */
   dayData(y,m,fd).forEach(({d,date,docs,covs,nightCovs})=>{
     const isToday = date===todayStr;
     const lines=[];
