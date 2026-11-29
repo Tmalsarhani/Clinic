@@ -441,7 +441,7 @@ function sendFor_(st, cfg, target, testOnly, when) {
     var d = byId[k]; if (!d) return;
     var email = String(d.email || "").trim();
     var html = mailHtml_(nm(d.id), dateAr, items[k], dayWord, cfg);
-    var subject = "تذكير" + (when === "morning" ? " اليوم" : "") + ": " + (items[k].length > 1 ? "مهامك" : (items[k][0].indexOf("مسائية") > -1 ? "عيادتك المسائية" : "تغطية عيادة")) + " — " + dateAr;
+    var subject = "تذكير" + (when === "morning" ? " اليوم" : "") + ": " + (items[k].length > 1 ? "مهامك" : (items[k][0].indexOf("🌙") === 0 ? "عيادتك المسائية" : "تغطية عيادة")) + " — " + dateAr;
     if (!email || email.indexOf("@") < 0) { out.noEmail.push(nm(d.id)); preview.push("<li>⚠️ د." + nm(d.id) + " — <b>بلا بريد</b>: " + items[k].join(" · ") + "</li>"); return; }
     if (!testOnly) MailApp.sendEmail({ to: email, subject: subject, htmlBody: html, name: DEPT });
     out.sent.push(nm(d.id));
@@ -1242,6 +1242,8 @@ let _uidLast = 0;
 const uid = () => { let v = Date.now()*1000 + Math.floor(Math.random()*1000); if(v <= _uidLast) v = _uidLast + 1; _uidLast = v; return v; };
 const perAr = p => p==="am"?"عيادة الصباح":p==="pm"?"عيادة الظهر":p==="nextAm"?"عيادة صباح الغد":"العيادة المسائية";
 const dmy = ds => `${ds.split("-")[2]}/${+ds.split("-")[1]}`;
+/* التاريخ المحلي للجهاز (توقيت الرياض) — toISOString يعطي توقيت غرينتش فيتأخر يوماً بين ١٢ و٣ فجراً */
+const localISO = (d=new Date()) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const WDAY = ["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"];
 const dmyFull = ds => `${WDAY[new Date(ds).getDay()]||""} ${dmy(ds)}`;
 const LEAVE_AR = { annual:"إجازة سنوية", sick:"إجازة مرضية", emergency:"إجازة طارئة", other:"إجازة أخرى" };
@@ -1628,7 +1630,7 @@ async function cloudBackupIfDue(state){
     const lastAt = meta&&meta.lastAt ? new Date(meta.lastAt).getTime() : 0;
     const WEEK = 7*24*60*60*1000;
     if(Date.now()-lastAt < WEEK) return false; // لم يحن الأسبوع بعد
-    const dateKey = new Date().toISOString().slice(0,10);
+    const dateKey = localISO();
     const backupUrl=`${base}/backups/${dateKey}.json?auth=${encodeURIComponent(idToken)}`;
     const body = { ...state, _type:"clinic-backup", _version:1, exportedAt:new Date().toISOString(), auto:true };
     const r1=await fetch(backupUrl,{ method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
@@ -1834,7 +1836,7 @@ function EngStep({n,done,title,status,statusCol,children,locked,op,onToggle}) { 
           {op && <div className="fade" style={{ padding:"2px 14px 14px", borderTop:`1px solid ${C.line2}` }}><div style={{ height:10 }} />{children}</div>}
         </div>); }
 
-function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight, setCoverages, showToast, logAudit, settings, holidays }) {
+function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight, setCoverages, showToast, logAudit, settings, holidays, onApprove }) {
   const now = new Date();
   const restRule = settings?.restRule!==false;
   const holidayMap = useMemo(()=>buildHolidayMap(holidays), [holidays]);
@@ -2839,6 +2841,10 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
             </div>
           </>}
           </div>
+          <div style={{ position:"sticky", bottom:0, display:"flex", gap:8, flexWrap:"wrap", padding:"12px 18px", borderTop:`1px solid ${C.line}`, background:"var(--surface)" }}>
+            <button onClick={()=>{ onApprove&&onApprove(); setDayPanel(null); setDpAdd(false); }} style={{ ...sBtn(C.primary), flex:"2 1 200px", padding:"12px 14px", fontSize:14 }}>💾 حفظ واعتماد التغييرات</button>
+            <button onClick={()=>{ setDayPanel(null); setDpAdd(false); }} style={{ ...sGhost, flex:"1 1 110px" }}>إغلاق</button>
+          </div>
         </div>
       </div>; })()}
     {peekId!=null && fd(peekId) && (()=>{
@@ -2883,6 +2889,7 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
   const TYPES = { annual:"سنوية", sick:"مرضية", emergency:"طارئة", permission:"استئذان", other:"أخرى" };
   const PERIOD_AR = { "":"اليوم كامل", am:"الصباح فقط", pm:"الظهر فقط" };
   const [f, setF] = useState({ doctorId:"", type:"annual", start:"", end:"", clinicClosed:true, period:"" });
+  const [edL, setEdL] = useState(null); // إجازة قيد التعديل {id,type,start,end,period,clinicClosed}
   const add = () => {
     if(!f.doctorId||!f.start||!f.end){showToast("أكمل الحقول","warn");return;}
     if(f.end<f.start){showToast("التواريخ غير صحيحة","err");return;}
@@ -2938,6 +2945,25 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
     });
     logAudit&&logAudit(`حذف إجازة د.${fd(l.doctorId)?.name||""} — إلغاء تغطيات عياداته، واستعادة مناوباته وتغطياته لغيره (إن لم يُعيَّن بديل)`);
     showToast&&showToast("تم حذف الإجازة — أُلغيت تغطيات عياداته، واستُعيدت مناوباته وتغطياته حيث لم يُعيَّن بديل");
+  };
+  /* تعديل الإجازة = حذفها بنفس منطق الحذف (يُعيد المسائي والتغطيات حيث لم يُعيَّن بديل) ثم تسجيلها بالقيم الجديدة،
+     مع إبقاء البدلاء الذين اختيروا لعياداته في الأيام التي ما زالت ضمن الإجازة */
+  const saveEdit = () => {
+    const e=edL; const l=leaves.find(x=>x.id===e.id); if(!l) { setEdL(null); return; }
+    if(!e.start||!e.end||e.end<e.start){ showToast("التواريخ غير صحيحة","warn"); return; }
+    if(e.type==="permission" && !e.period){ showToast("اختر فترة الاستئذان","warn"); return; }
+    const per = e.type==="permission" ? e.period : "";
+    const clash = leaves.find(x=>x.id!==l.id && x.doctorId===l.doctorId && x.start<=e.end && e.start<=x.end && (!x.period || !per || x.period===per));
+    if(clash){ showToast(`تتداخل مع إجازة أخرى (${dmy(clash.start)} ← ${dmy(clash.end)})`,"warn"); return; }
+    const closedNow = e.type==="permission" ? false : !!e.clinicClosed;
+    const keepCovs = closedNow ? [] : coverages.filter(c=>c.absentId===l.doctorId && c.reason==="leave" && c.date>=e.start && c.date<=e.end && (!per || c.period===per));
+    del(l.id);
+    const nl = { id:uid(), doctorId:l.doctorId, type:e.type, start:e.start, end:e.end, clinicClosed:closedNow, ...(per?{period:per}:{}) };
+    setLeaves(ls=>[...ls, nl]);
+    if(keepCovs.length) setCoverages(cs=>[...cs, ...keepCovs.filter(k=>!cs.some(c=>c.date===k.date&&c.period===k.period&&c.absentId===k.absentId)).map(k=>({ ...k, id:uid() }))]);
+    if(quick && quickId===l.id) setQuickId(nl.id);
+    logAudit&&logAudit(`تعديل إجازة د.${fd(l.doctorId)?.name||""}: ${dmy(l.start)}←${dmy(l.end)} ⇦ ${dmy(e.start)}←${dmy(e.end)}`);
+    setEdL(null); showToast("✓ عُدّلت الإجازة — راجع البدلاء للأيام الجديدة إن وُجدت");
   };
   const autoCoverLeave = l => { const d=fd(l.doctorId); if(!d) return; const [ly]=l.start.split("-"); const yd=[]; for(let m=0;m<12;m++) yd.push(...monthDays(+ly,m).map(x=>x.date)); const load=id=>{ const s=doctorSessions(doctors.find(x=>x.id===id),yd,nightData,coverages,leaves); return s.covers; }; const AUTO_OVERRIDE_SLOTS=["admin","audit","virtual"]; const adds=[]; const used={}; const runningLoad={}; const s=new Date(l.start),e=new Date(l.end); for(let dt=new Date(s);dt<=e;dt.setDate(dt.getDate()+1)){ const wi=dt.getDay(); if(wi>4) continue; const ds=`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,"0")}-${String(dt.getDate()).padStart(2,"0")}`; ["am","pm"].forEach(p=>{ if(l.period && l.period!==p) return; if(!isClinic(getSlot(d,wi,p))) return; if(coverages.some(c=>c.date===ds&&c.period===p&&c.absentId===d.id)) return; const av=getAvailable(doctors,[d.id],wi,ds,p,leaves,nightData,{},coverages,true).filter(a=>a.status!=="leave"&&(a.status==="free"||AUTO_OVERRIDE_SLOTS.includes(getSlot(a.doc,wi,p)))).map(a=>({a,L:load(a.doc.id)+(runningLoad[a.doc.id]||0)})).sort((x,y)=>x.L-y.L); const key=ds+"|"+p; const taken=used[key]||[]; const pick=av.find(x=>!taken.includes(x.a.doc.id)); if(pick){ adds.push({id:uid(),absentId:d.id,date:ds,period:p,coverDoctorId:pick.a.doc.id,reason:"leave"}); (used[key]=used[key]||[]).push(pick.a.doc.id); runningLoad[pick.a.doc.id]=(runningLoad[pick.a.doc.id]||0)+1; } }); } if(!adds.length){ showToast("لا عيادات مكشوفة أو لا متاح","warn"); return; } setCoverages(cs=>[...cs,...adds]); showToast(`تمت تغطية ${adds.length} عيادة بالأنسب`); };
   const sorted = leaves.slice().sort((a,b)=>b.start.localeCompare(a.start));
@@ -3016,8 +3042,23 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
             </div>
             <span style={{ fontSize:10.5, fontWeight:700, background:chip.bg, color:chip.fg, borderRadius:20, padding:"4px 11px", whiteSpace:"nowrap" }}>{chip.t}</span>
             {uncoveredClinics>0 && <button onClick={()=>autoCoverLeave(l)} title="تغطية عياداته بالأنسب" style={{ background:"var(--primarySoft)", border:"none", borderRadius:10, width:34, height:30, fontSize:14, color:C.primary, cursor:"pointer", flexShrink:0 }}>⚡</button>}
+            <button onClick={()=>setEdL(edL&&edL.id===l.id?null:{ id:l.id, type:l.type||"annual", start:l.start, end:l.end, period:l.period||"", clinicClosed:l.clinicClosed!==false })} title="تعديل الإجازة" style={{ background:edL&&edL.id===l.id?"var(--primarySoft)":"var(--surface2)", border:"none", borderRadius:10, width:34, height:30, fontSize:14, color:C.primary, cursor:"pointer", flexShrink:0 }}>✏️</button>
             <button onClick={()=>{ if(confirm("حذف هذه الإجازة؟")) del(l.id); }} title="حذف الإجازة" style={{ background:"var(--dangerSoft)", border:"none", borderRadius:10, width:34, height:30, fontSize:14, color:C.err, cursor:"pointer", flexShrink:0 }}>🗑</button>
           </div>
+          {edL && edL.id===l.id && <div style={{ marginTop:10, padding:12, borderRadius:14, background:"var(--primarySoft)", border:`1px solid ${C.primary}` }}>
+            <div style={{ fontSize:12.5, fontWeight:800, color:C.primaryD, marginBottom:8 }}>✏️ تعديل الإجازة</div>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))", gap:8 }}>
+              <div><label style={label}>النوع</label><select value={edL.type} onChange={e=>{ const tp=e.target.value; setEdL({ ...edL, type:tp, ...(tp==="permission"?{ end:edL.start }:{ period:"" }) }); }} style={sIn}>{Object.entries(TYPES).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
+              <div><label style={label}>{edL.type==="permission"?"التاريخ":"من"}</label><input type="date" value={edL.start} onChange={e=>{ const v=e.target.value; setEdL({ ...edL, start:v, ...(edL.type==="permission"||edL.end<v?{ end:v }:{}) }); }} style={sIn} /></div>
+              {edL.type!=="permission" && <div><label style={label}>إلى</label><input type="date" value={edL.end} onChange={e=>setEdL({ ...edL, end:e.target.value })} style={sIn} /></div>}
+              {edL.type==="permission" && <div><label style={label}>الفترة</label><select value={edL.period} onChange={e=>setEdL({ ...edL, period:e.target.value })} style={sIn}><option value="">—</option><option value="am">☀️ الصباح</option><option value="pm">🌤 الظهر</option></select></div>}
+            </div>
+            {edL.type!=="permission" && <label style={{ display:"flex", alignItems:"center", gap:8, marginTop:10, fontSize:12.5, color:C.sub, cursor:"pointer" }}><input type="checkbox" checked={edL.clinicClosed} onChange={e=>setEdL({ ...edL, clinicClosed:e.target.checked })} /> العيادة مغلقة خلال الإجازة</label>}
+            <div style={{ display:"flex", gap:8, marginTop:10 }}>
+              <button onClick={saveEdit} style={{ ...sBtn(C.primary), flex:2 }}>💾 حفظ التعديل</button>
+              <button onClick={()=>setEdL(null)} style={{ ...sGhost, flex:1 }}>إلغاء</button>
+            </div>
+          </div>}
           {l.clinicClosed!==false
             ? <div style={{ fontSize:11.5, color:C.muted, marginTop:8 }}>🏥 العيادة مغلقة — {clinics.length?`${clinics.length} فترة عيادة لا تحتاج تغطية`:"لا عيادات خلال الإجازة"}</div>
             : <>{secT("🏥","عياداته",C.text,uncoveredClinics)}
@@ -3837,7 +3878,7 @@ function SettingsPage({ settings, setSettings, showToast, holidays, setHolidays,
         const blob = new Blob([JSON.stringify(backup,null,2)], {type:"application/json;charset=utf-8"});
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `نسخة-احتياطية-${new Date().toISOString().slice(0,10)}.json`;
+        a.download = `نسخة-احتياطية-${localISO()}.json`;
         document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
         showToast("✓ تم تحميل النسخة الاحتياطية");
       }} style={{ ...sBtn(C.primary), width:"100%", marginBottom:10 }}>📥 تحميل نسخة احتياطية الآن</button>
@@ -3881,7 +3922,7 @@ function SettingsPage({ settings, setSettings, showToast, holidays, setHolidays,
     {settingsTab==="mail" && (()=>{
       const m = { enabled:false, hour:18, morning:true, morningHour:6, monthly:true, monthlyDay:25, evening:true, coverage:true, summary:true, headEmail:"", signTitle:"رئيسة القسم", signName:"د. أمل العسكر", ...(s.mail||{}) };
       const setM = (k,v) => setSettings(p=>({ ...p, mail:{ ...m, ...(p.mail||{}), [k]:v } }));
-      const tmr = (()=>{ const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().split("T")[0]; })();
+      const tmr = (()=>{ const d=new Date(); d.setDate(d.getDate()+1); return localISO(d); })();
       const pd = mailPrevDate || tmr;
       const sch = officialData || { nightData, coverages };
       const nm = id => (doctors.find(x=>x.id===id)?.name||"؟").replace(/^د\.\s*/,"");
@@ -4675,7 +4716,7 @@ function App() {
       } else { setCloudSafeToSave(true); showToast("لا توجد بيانات سحابية محفوظة بعد — سيُنشأ أول نسخة عند أي تعديل","warn"); }
     }catch(e){ setCloudSyncState("error"); showToast("تعذّر التحديث من السحابة — الحفظ التلقائي مُعطَّل مؤقتاً لحماية بياناتك حتى تُحل المشكلة","err"); }
   };
-  const today = new Date().toISOString().split("T")[0];
+  const today = localISO();
   const fd = id => doctors.find(d=>d.id===id);
   const showToast = (msg,kind="ok") => { setToast({msg,kind}); setTimeout(()=>setToast(null), kind==="err"?6000:2200); };
   const currentUser = users.find(u=>u.id===(session&&session.userId)) || null;
@@ -4708,7 +4749,7 @@ function App() {
   const pageEl = <>
       {page==="dashboard" && <Dashboard doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} onGoto={setPage} settings={settings}
         quickLeave={close=><LeavesPage quick onClose={close} onApprove={approve} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />} />}
-      {page==="engine" && <EnginePage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setNight={setNight} setCoverages={setCoverages} showToast={showToast} logAudit={logAudit} settings={settings} holidays={holidays} />}
+      {page==="engine" && <EnginePage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setNight={setNight} setCoverages={setCoverages} showToast={showToast} logAudit={logAudit} settings={settings} holidays={holidays} onApprove={approve} />}
       {page==="leaves" && <LeavesPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />}
       {page==="doctors" && <DoctorsPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setDoctors={setDoctors} showToast={showToast} logAudit={logAudit} />}
       {(page==="stats"||page==="reports") && <StatsPage doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} settings={settings} initialTab={page==="reports"?"reports":undefined} />}
