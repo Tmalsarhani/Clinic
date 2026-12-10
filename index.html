@@ -1823,7 +1823,8 @@ function ImportSheetModal({ doctors, nightData, coverages, defaultYear, onClose,
 }
 
 /* ═══ صفحة «تشغيل العيادات»: عيادات الأطباء المُجازين خلال الشهر تُشغَّل بأطباء آخرين — الأقل عبئاً وظيفياً أولاً ═══ */
-function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverages, showToast, logAudit, settings }) {
+/* «خطة التشغيل» مقترح تخطيطي لإدارة العيادات: محفوظة منفصلة (fillPlan) ولا تدخل التغطيات ولا الجدول ولا العبء الحقيقي ولا التذكيرات */
+function FillPage({ doctors, leaves, nightData, coverages, today, fd, fillPlan, setFillPlan, showToast, logAudit, settings }) {
   const restRule = settings?.restRule!==false;
   const now0 = new Date(today);
   const [mo,setMo] = useState({ y:now0.getFullYear(), m:now0.getMonth() });
@@ -1841,8 +1842,10 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
     doctors.forEach(d=>{ const s=doctorSessions(d,monthDates,nightData,coverages,leaves);
       const annual=monthDates.filter(dt=>!holidayInfo(dt) && leaves.some(l=>l.doctorId===d.id && l.type==="annual" && !l.period && dt>=l.start && dt<=l.end)).length;
       const target=Math.round(directTarget(d)*Math.max(0,wdN-annual)/5);
-      out[d.id]={ care:s.care, target, annual, full:target>0 && s.care>=target }; });
-    return out; },[doctors,monthDates,nightData,coverages,leaves]);
+      const planned=(fillPlan||[]).filter(f=>f.coverDoctorId===d.id && f.date>=monthDates[0] && f.date<=monthDates[monthDates.length-1]).length;
+      const care=s.care+planned; /* المتوقع = الحقيقي من الجدول + عيادات المقترح */
+      out[d.id]={ care, real:s.care, planned, target, annual, full:target>0 && care>=target }; });
+    return out; },[doctors,monthDates,nightData,coverages,leaves,fillPlan]);
 
   /* عيادات الأطباء في «إجازة سنوية» فقط هذا الشهر — الاستئذان والمرضية والطارئة والغياب لا تُحسب هنا */
   const rowsAll = useMemo(()=>{ const rows=[];
@@ -1850,11 +1853,14 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
       ["am","pm"].forEach(per=>{ doctors.forEach(d=>{ if(!isClinic(getSlot(d,di,per))) return;
         const lv=leaves.find(l=>l.doctorId===d.id && l.type==="annual" && !l.period && l.start<=date && date<=l.end);
         if(!lv) return;
-        const cur=coverages.find(c=>c.date===date && c.period===per && c.absentId===d.id);
-        rows.push({ date, di, per, ownerId:d.id, closed:clinicClosedOnLeave(d,date,leaves,per), lvType:"إجازة سنوية", lvRange:`${dmy(lv.start)} ← ${dmy(lv.end)}`, cur }); }); }); });
-    return rows; },[days,doctors,leaves,coverages,nightData]);
+        const realCov=coverages.find(c=>c.date===date && c.period===per && c.absentId===d.id); /* مغطّاة فعلاً في الجدول الحقيقي (إجازة بعيادة غير مغلقة) */
+        const cur=realCov?null:(fillPlan||[]).find(f=>f.date===date && f.period===per && f.absentId===d.id);
+        rows.push({ realCov, date, di, per, ownerId:d.id, closed:clinicClosedOnLeave(d,date,leaves,per), lvType:"إجازة سنوية", lvRange:`${dmy(lv.start)} ← ${dmy(lv.end)}`, cur }); }); }); });
+    return rows; },[days,doctors,leaves,coverages,nightData,fillPlan]);
   const rows = scope==="upcoming" ? rowsAll.filter(r=>r.date>=today) : rowsAll;
-  const filledN = rowsAll.filter(r=>r.cur).length;
+  const filledN = rowsAll.filter(r=>r.cur||r.realCov).length;
+  /* المشغولون في المقترح نفسه بنفس الفترة (لمنع تكليف الطبيب بعيادتين في وقت واحد) */
+  const planBusy = useMemo(()=>{ const s=new Set(); (fillPlan||[]).forEach(f=>s.add(`${f.date}|${f.period}|${f.coverDoctorId}`)); return s; },[fillPlan]);
   const dayBusy = useMemo(()=>{ const m={}; rowsAll.forEach(r=>{ if(!m[r.date]) m[r.date]=analyzeDay(r.date,doctors,leaves,nightData,coverages,null,restRule); }); return m; },[rowsAll,doctors,leaves,nightData,coverages,restRule]);
 
   /* كل الأطباء خيارات: المتواجدون أولاً (الأقل عبئاً)، ثم غير المتاحين في تلك الفترة مع السبب */
@@ -1871,7 +1877,7 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
         else if(!eve && isClinic(getSlot(d,row.di,row.per))) why="لديه عيادته";
         else if((a.occupied[row.per][d.id]||[]).some(x=>!(eve && x==="عيادته"))) why="مكلّف بتغطية أخرى";
         else if(restRule && row.per==="am" && prevEve.includes(d.id)) why="راحة بعد المسائي";
-        else if(extraBusy && extraBusy.has(`${row.date}|${row.per}|${d.id}`)) why="مكلّف بنفس الفترة";
+        else if((extraBusy && extraBusy.has(`${row.date}|${row.per}|${d.id}`)) || planBusy.has(`${row.date}|${row.per}|${d.id}`)) why="يشغّل عيادة أخرى بنفس الفترة";
       }
       const L=(load||loadInfo)[d.id]||{care:0,target:0}; const ratio=L.target?L.care/L.target:9; const slot=getSlot(d,row.di,row.per);
       return { d, care:L.care, target:L.target, ratio, full:L.target>0 && L.care>=L.target, slot, why, ok:!why, eve };
@@ -1879,14 +1885,13 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
   };
   const optLabel = c => `${c.full?"✓ مكتمل · ":""}${c.eve?"🌙 ":""}د.${c.d.name} — ${c.care}/${c.target} (${c.target?Math.round(c.ratio*100):0}٪)${c.why?` · ⚠️ ${c.why}`:c.eve?" · مسائي ذلك اليوم":c.slot?` · ${SLOT_AR[c.slot]||c.slot}`:" · متفرغ"}`;
   const setFill = (row, id) => {
-    setCoverages(cs=>{ const rest=cs.filter(c=>!(c.date===row.date && c.period===row.per && c.absentId===row.ownerId)); return id ? [...rest,{ id:uid(), absentId:row.ownerId, date:row.date, period:row.per, coverDoctorId:+id, reason:"fill" }] : rest; });
-    if(id) logAudit&&logAudit(`تشغيل عيادة د.${fd(row.ownerId)?.name||""} (${row.lvType}) ${dmy(row.date)} ${perAr(row.per)} بـ د.${fd(+id)?.name||""}`);
+    setFillPlan(fp=>{ const rest=(fp||[]).filter(f=>!(f.date===row.date && f.period===row.per && f.absentId===row.ownerId)); return id ? [...rest,{ id:uid(), absentId:row.ownerId, date:row.date, period:row.per, coverDoctorId:+id }] : rest; });
   };
   const autoFill = () => { const load={}; Object.entries(loadInfo).forEach(([k,v])=>load[k]={...v}); const busy=new Set(); const add=[]; let skipped=0;
-    rows.filter(r=>!r.cur).forEach(r=>{ const cl=candsFor(r,busy,load); const c=cl.find(x=>x.ok && !x.full && !x.eve) || cl.find(x=>x.ok && !x.full); if(!c){ skipped++; return; }
+    rows.filter(r=>!r.cur && !r.realCov).forEach(r=>{ const cl=candsFor(r,busy,load); const c=cl.find(x=>x.ok && !x.full && !x.eve) || cl.find(x=>x.ok && !x.full); if(!c){ skipped++; return; }
       busy.add(`${r.date}|${r.per}|${c.d.id}`); load[c.d.id].care+=1; load[c.d.id].full=load[c.d.id].target>0&&load[c.d.id].care>=load[c.d.id].target;
-      add.push({ id:uid(), absentId:r.ownerId, date:r.date, period:r.per, coverDoctorId:c.d.id, reason:"fill" }); });
-    if(add.length){ setCoverages(cs=>[...cs,...add]); logAudit&&logAudit(`تشغيل تلقائي لـ ${add.length} عيادة مُجاز بالأقل عبئاً`); }
+      add.push({ id:uid(), absentId:r.ownerId, date:r.date, period:r.per, coverDoctorId:c.d.id }); });
+    if(add.length) setFillPlan(fp=>[...(fp||[]),...add]);
     showToast(add.length ? `✓ شُغّلت ${add.length} عيادة بالأقل عبئاً${skipped?` · ${skipped} بلا متاح غير مكتمل`:""}` : "لا يوجد متاح غير مكتمل العبء", add.length?undefined:"warn"); };
 
   /* العيادات الإضافية لكل طبيب هذا الشهر */
@@ -1898,21 +1903,22 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
   /* ── تصدير ── */
   const exportExcel = () => {
     const out=[["التاريخ","اليوم","الفترة","عيادة الطبيب","نوع الإجازة","يشغّلها","عبء المشغّل (الرعاية/المطلوب)"]];
-    rowsAll.forEach(r=>{ const c=r.cur?fd(r.cur.coverDoctorId):null; const L=c?loadInfo[c.id]:null; out.push([dmy(r.date), DAYS[r.di], perAr(r.per), "د."+(fd(r.ownerId)?.name||""), r.lvType, c?"د."+c.name:"— فارغة —", L?`${L.care}/${L.target}${L.full?" مكتمل":""}`:""]); });
+    rowsAll.forEach(r=>{ const c=r.cur?fd(r.cur.coverDoctorId):null; const L=c?loadInfo[c.id]:null; out.push([r.date, DAYS[r.di], perAr(r.per), "د."+(fd(r.ownerId)?.name||""), r.lvType, c?"د."+c.name:r.realCov?"مغطّاة بالجدول: د."+(fd(r.realCov.coverDoctorId)?.name||""):"— فارغة —", L?`${L.care}/${L.target}${L.full?" مكتمل":""}`:""]); });
     out.push([]); out.push(["العيادات الإضافية لكل طبيب"]); out.push(["الطبيب","عدد العيادات الإضافية","التفاصيل","العبء الوظيفي","الحالة"]);
     extra.forEach(x=>{ const L=loadInfo[x.d.id]||{}; out.push(["د."+x.d.name, x.list.length, x.list.map(r=>`${dmy(r.date)} ${perAr(r.per)} (د.${fd(r.ownerId)?.name||""})`).join(" | "), `${L.care}/${L.target}`, L.full?"مكتمل":"لم يكتمل"]); });
     downloadCSV(`تشغيل-العيادات-${monthLbl}.csv`, out); showToast("تم تنزيل ملف Excel");
   };
   const exportPDF = () => {
     const css = `<style>.st{padding:2px 9px;border-radius:12px;font-size:11px;font-weight:700}.ok{background:#e9f4ec;color:#2f7d4f}.no{background:#fbeaea;color:#c23b3b}h3{margin:18px 0 8px}</style>`;
-    const t1 = `<table><thead><tr><th>التاريخ</th><th>اليوم</th><th>الفترة</th><th style="text-align:start">عيادة الطبيب</th><th>الإجازة</th><th style="text-align:start">يشغّلها</th><th>العبء</th></tr></thead><tbody>${rowsAll.map(r=>{ const c=r.cur?fd(r.cur.coverDoctorId):null; const L=c?loadInfo[c.id]:null; return `<tr><td>${dmy(r.date)}</td><td>${DAYS[r.di]}</td><td>${perAr(r.per)}</td><td style="text-align:start">د.${fd(r.ownerId)?.name||""}</td><td>${r.lvType}</td><td style="text-align:start">${c?"<b>د."+c.name+"</b>":'<span class="st no">فارغة</span>'}</td><td>${L?`${L.care}/${L.target}`:""}</td></tr>`; }).join("")}</tbody></table>`;
+    const t1 = `<table><thead><tr><th>التاريخ</th><th>اليوم</th><th>الفترة</th><th style="text-align:start">عيادة الطبيب</th><th>الإجازة</th><th style="text-align:start">يشغّلها</th><th>العبء</th></tr></thead><tbody>${rowsAll.map(r=>{ const c=r.cur?fd(r.cur.coverDoctorId):null; const L=c?loadInfo[c.id]:null; return `<tr><td>${dmy(r.date)}</td><td>${DAYS[r.di]}</td><td>${perAr(r.per)}</td><td style="text-align:start">د.${fd(r.ownerId)?.name||""}</td><td>${r.lvType}</td><td style="text-align:start">${c?"<b>د."+c.name+"</b>":r.realCov?"مغطّاة بالجدول":'<span class="st no">فارغة</span>'}</td><td>${L?`${L.care}/${L.target}`:""}</td></tr>`; }).join("")}</tbody></table>`;
     const t2 = `<h3>العيادات الإضافية لكل طبيب</h3><table><thead><tr><th style="text-align:start">الطبيب</th><th>العدد</th><th style="text-align:start">التفاصيل</th><th>العبء</th><th>الحالة</th></tr></thead><tbody>${extra.map(x=>{ const L=loadInfo[x.d.id]||{}; return `<tr><td style="text-align:start;font-weight:700">د.${x.d.name}</td><td><b>${x.list.length}</b></td><td style="text-align:start;font-size:11px">${x.list.map(r=>`${dmy(r.date)} ${perAr(r.per)} — د.${fd(r.ownerId)?.name||""}`).join("<br>")}</td><td>${L.care}/${L.target}</td><td><span class="st ${L.full?"ok":"no"}">${L.full?"مكتمل":"لم يكتمل"}</span></td></tr>`; }).join("")||`<tr><td colspan="5">لا عيادات إضافية بعد</td></tr>`}</tbody></table>`;
     printDoc(`تشغيل عيادات الإجازات السنوية — ${monthLbl}`, css+`<p>${rowsAll.length} عيادة لأطباء في إجازة سنوية · ${filledN} مشغولة · ${rowsAll.length-filledN} فارغة</p>`+t1+t2, true);
   };
 
   const tile = (ic,l,v,col,sub) => <div style={{ ...card(), flex:"1 1 150px", padding:"13px 14px" }}><div style={{ fontSize:11.5, color:C.sub, fontWeight:700 }}>{ic} {l}</div><div style={{ fontSize:26, fontWeight:800, color:col||C.text, lineHeight:1.2 }}>{v}</div>{sub&&<div style={{ fontSize:10.5, color:C.muted }}>{sub}</div>}</div>;
   const segBtn = (on) => ({ border:"none", borderRadius:8, padding:"7px 12px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit", background:on?"var(--surface)":"transparent", color:on?C.primary:C.sub, boxShadow:on?"0 1px 3px rgba(0,0,0,.08)":"none" });
-  const openN = rows.filter(r=>!r.cur).length;
+  const openN = rows.filter(r=>!r.cur && !r.realCov).length;
+  const clearMonthPlan = () => { const n=(fillPlan||[]).filter(f=>f.date>=monthDates[0] && f.date<=monthDates[monthDates.length-1]).length; if(!n){ showToast("لا تشغيل لهذا الشهر","warn"); return; } if(!confirm(`مسح بيانات تشغيل ${monthLbl} (${n} عيادة)؟ لا يؤثر على الجدول.`)) return; setFillPlan(fp=>(fp||[]).filter(f=>!(f.date>=monthDates[0] && f.date<=monthDates[monthDates.length-1]))); showToast("مُسح تشغيل الشهر"); };
 
   return <div className="fade">
     <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:14 }}>
@@ -1921,9 +1927,13 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
       <button onClick={()=>shiftMo(1)} style={{ ...sGhost, width:40, padding:"9px 0" }}>›</button>
       {!isCurMonth && <button onClick={()=>setMo({ y:now0.getFullYear(), m:now0.getMonth() })} style={{ ...sGhost, padding:"9px 12px", fontSize:12 }}>اليوم</button>}
     </div>
+    <div style={{ display:"flex", gap:10, alignItems:"flex-start", padding:"11px 14px", marginBottom:14, borderRadius:14, background:"var(--warnSoft)", border:"1.5px dashed #E0A54B" }}>
+      <span style={{ fontSize:18 }}>📝</span>
+      <div style={{ fontSize:12.5, lineHeight:1.8 }}><b>بيانات تشغيل العيادات — مستقلة ولا تنعكس على أي شيء.</b> لا تظهر في التقويم ولا الجدول المعتمد ولا الإحصائيات ولا تذكيرات البريد، وتُحفظ مباشرة بدون اعتماد.</div>
+    </div>
     <div style={{ display:"flex", flexWrap:"wrap", gap:10, marginBottom:14 }}>
       {tile("🏥","عيادات فارغة",rowsAll.length-filledN,rowsAll.length-filledN?C.warn:C.ok,rowsAll.length?`من ${rowsAll.length} عيادة لأطباء في إجازة سنوية`:"لا إجازات سنوية هذا الشهر")}
-      {tile("✓","مشغولة",filledN,C.ok,`${extra.length} طبيب لديه عيادات إضافية`)}
+      {tile("📝","مشغولة",filledN,C.ok,`${extra.length} طبيب لديه عيادات إضافية`)}
       {tile("⚖️","لم يكتمل عبؤهم",loadList.filter(x=>!x.full).length,C.primary,`من ${loadList.length} طبيب`)}
     </div>
 
@@ -1936,6 +1946,7 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
         <span style={{ flex:1 }} />
         <button onClick={exportExcel} disabled={!rowsAll.length} style={{ ...sGhost, padding:"8px 12px", fontSize:12.5 }}>📊 Excel</button>
         <button onClick={exportPDF} disabled={!rowsAll.length} style={{ ...sGhost, padding:"8px 12px", fontSize:12.5 }}>🖨 PDF</button>
+        <button onClick={clearMonthPlan} style={{ ...sGhost, padding:"8px 12px", fontSize:12.5, color:C.err }}>🗑 مسح تشغيل الشهر</button>
       </div>
     </div>
 
@@ -1947,7 +1958,7 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
       </div>
       {showLoad && <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(210px,1fr))", gap:6 }}>
         {loadList.map(x=>{ const pct=Math.round(x.care/x.target*100); const col=x.full?C.ok:pct>=65?C.warn:C.err; const ex=(extra.find(e=>e.d.id===x.d.id)||{list:[]}).list.length; return <div key={x.d.id} style={{ background:"var(--surface2)", borderRadius:10, padding:"7px 9px", minWidth:0 }}>
-          <div style={{ display:"flex", alignItems:"center", gap:6, fontSize:12 }}><b style={{ flex:1, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>د.{x.d.name}</b>{ex>0 && <span style={{ fontSize:10.5, fontWeight:800, color:C.primary }}>+{ex}</span>}{x.full ? <span style={{ fontSize:10.5, fontWeight:800, color:C.ok, background:"var(--okSoft)", borderRadius:999, padding:"1px 7px" }}>✓ مكتمل</span> : <span style={{ fontSize:11, fontWeight:800, color:col }}>{x.care}/{x.target}</span>}</div>
+          <div style={{ display:"flex", alignItems:"center", gap:6, fontSize:12 }}><b style={{ flex:1, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>د.{x.d.name}</b>{ex>0 && <span style={{ fontSize:10.5, fontWeight:800, color:C.primary }}>+{ex}</span>}<span style={{ fontSize:11, fontWeight:800, color:col }}>{x.care}/{x.target}</span>{x.full && <span style={{ fontSize:10.5, fontWeight:800, color:C.ok, background:"var(--okSoft)", borderRadius:999, padding:"1px 7px" }}>✓ مكتمل</span>}</div>
           <div style={{ height:5, background:"var(--surface)", borderRadius:4, overflow:"hidden", marginTop:4 }}><div style={{ width:Math.min(100,pct)+"%", height:"100%", background:col }} /></div>
         </div>; })}
       </div>}
@@ -1975,6 +1986,7 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
               <div style={{ fontSize:11, color:C.muted }}>إجازة سنوية {r.lvRange}</div>
             </div>
             <div style={{ display:"flex", alignItems:"center", gap:6, flex:"1 1 260px", justifyContent:"flex-end", flexWrap:"wrap" }}>
+              {r.realCov ? <span style={{ fontSize:12, fontWeight:700, color:C.sub, background:"var(--surface2)", borderRadius:10, padding:"6px 10px" }}>مغطّاة في الجدول الحقيقي بـ د.{fd(r.realCov.coverDoctorId)?.name||"؟"}</span> : <>
               {r.cur && <span style={{ fontSize:12.5, fontWeight:800, color:C.ok, background:"var(--okSoft)", borderRadius:10, padding:"6px 10px" }}>✓ د.{fd(r.cur.coverDoctorId)?.name||"؟"}{curL?<span style={{ fontWeight:600, color:C.sub }}> · {curL.care}/{curL.target}{curL.full?" مكتمل":""}</span>:null}</span>}
               <select value="" onChange={e=>e.target.value && setFill(r,e.target.value)} style={{ ...sIn, flex:r.cur?"0 1 auto":"1 1 240px", width:"auto", padding:"7px 9px", fontSize:12.5 }}>
                 <option value="">{r.cur?"تغيير…":"— اختر (الأقل عبئاً أولاً) —"}</option>
@@ -1982,6 +1994,7 @@ function FillPage({ doctors, leaves, nightData, coverages, today, fd, setCoverag
                 {noC.length>0 && <optgroup label="غير متواجدين في هذه الفترة">{noC.map(c=><option key={c.d.id} value={c.d.id}>{optLabel(c)}</option>)}</optgroup>}
               </select>
               {r.cur && <button onClick={()=>setFill(r,null)} style={{ ...sGhost, padding:"6px 9px", fontSize:12, color:C.err }}>إزالة</button>}
+              </>}
             </div>
           </div>); })}
       </div>}
@@ -2632,7 +2645,7 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
             {exportOpen && <>
               <div onClick={()=>setExportOpen(false)} style={{ position:"fixed", inset:0, zIndex:40 }} />
               <div style={{ position:"absolute", insetInlineStart:0, top:"calc(100% + 4px)", zIndex:41, background:"var(--surface)", border:`1px solid ${C.line}`, borderRadius:14, boxShadow:"0 14px 40px rgba(16,40,70,.18)", padding:6, width:250 }}>
-                <button onClick={()=>{ setExportOpen(false); const rows=[["التاريخ","اليوم","المسائي","التغطيات"]]; days.forEach(({date,di})=>{ const nd=nightData[date]||{}; const docs=(nd.doctors||[]).map(id=>fd(id)?.name).filter(Boolean).map(n=>"د."+n).join(" ، "); const cvs=coverages.filter(c=>c.date===date).map(c=>`تغطية ${perFull(c.period)} لـ د.${fd(c.absentId)?.name||"—"} بـ د.${fd(c.coverDoctorId)?.name||"—"} (${coverReasonAr(c.absentId,c.date,c.reason,leaves)})`).join(" | "); if(docs||cvs) rows.push([dmy(date), DAYS[di]||"", docs, cvs]); }); downloadCSV(`جدول-${MONTHS[mo.m]}-${mo.y}.csv`, rows); showToast("تم تنزيل ملف Excel (CSV)"); }} style={{ ...menuItem, fontSize:13, fontWeight:600, color:C.text }}>📊 ملف Excel للشهر</button>
+                <button onClick={()=>{ setExportOpen(false); const rows=[["التاريخ","اليوم","المسائي","التغطيات"]]; days.forEach(({date,di})=>{ const nd=nightData[date]||{}; const docs=(nd.doctors||[]).map(id=>fd(id)?.name).filter(Boolean).map(n=>"د."+n).join(" ، "); const cvs=coverages.filter(c=>c.date===date).map(c=>`تغطية ${perFull(c.period)} لـ د.${fd(c.absentId)?.name||"—"} بـ د.${fd(c.coverDoctorId)?.name||"—"} (${coverReasonAr(c.absentId,c.date,c.reason,leaves)})`).join(" | "); if(docs||cvs) rows.push([date, DAYS[di]||"", docs, cvs]); }); downloadCSV(`جدول-${MONTHS[mo.m]}-${mo.y}.csv`, rows); showToast("تم تنزيل ملف Excel (CSV)"); }} style={{ ...menuItem, fontSize:13, fontWeight:600, color:C.text }}>📊 ملف Excel للشهر</button>
                 <button onClick={()=>{ setExportOpen(false); printSchedule(); }} style={{ ...menuItem, fontSize:13, fontWeight:600, color:C.text }}>🖨 طباعة جدول الشهر</button>
                 <button onClick={()=>{ setExportOpen(false); emailScheduleAll(); }} style={{ ...menuItem, fontSize:13, fontWeight:700, color:C.primaryD }}>📧 مشاركة بالبريد (PDF + الرابط)</button>
                 <div style={{ fontSize:10.5, color:C.muted, padding:"6px 12px 4px" }}>طباعة التقويم من أعلى التقويم · التقارير من «الإحصائيات والتقارير»</div>
@@ -3879,6 +3892,7 @@ function SettingsPage({ settings, setSettings, showToast, holidays, setHolidays,
     if(data.holidays) setHolidays(data.holidays);
     if(data.audit) setAudit(data.audit);
     if(data.users && data.users.length) setUsers(data.users);
+    if(data.fillPlan && window.__setFillPlan) window.__setFillPlan(data.fillPlan);
     logAudit&&logAudit("استرجاع نسخة احتياطية كاملة — استُبدلت كل البيانات");
     showToast("✓ تم الاسترجاع بنجاح — راجع الجدول والإعدادات للتأكد");
   };
@@ -4056,7 +4070,7 @@ function SettingsPage({ settings, setSettings, showToast, holidays, setHolidays,
       <label style={label}>💾 نسخة احتياطية كاملة</label>
       <div style={{ fontSize:11.5, color:C.muted, marginBottom:10, lineHeight:1.8 }}>يحمّل ملفاً واحداً فيه كل بيانات النظام (الأطباء، الإجازات، الجدول، التغطيات، الإعدادات، العطل، المستخدمون، سجل النشاط). احفظه بمكان آمن (جهازك أو بريدك) بشكل دوري — هذا هو المصدر الوحيد لاسترجاع البيانات لو صار أي عطل.</div>
       <button onClick={()=>{
-        const backup = { _type:"clinic-backup", _version:1, exportedAt:new Date().toISOString(), doctors, leaves, nightData, coverages, settings, holidays, audit, users };
+        const backup = { _type:"clinic-backup", _version:1, exportedAt:new Date().toISOString(), doctors, leaves, nightData, coverages, settings, holidays, audit, users, fillPlan:(typeof window!=="undefined"&&window.__fillPlan)||[] };
         const blob = new Blob([JSON.stringify(backup,null,2)], {type:"application/json;charset=utf-8"});
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
@@ -4711,6 +4725,7 @@ function App() {
   const setCoverages = (v)=>{ pushUndo("تعديل التغطيات");  _setCoverages(v); };
   const [settings, setSettings]   = useState(()=>S.get("v2_settings")||{});
   const [holidays, setHolidays]   = useState(()=>S.get("v2_holidays")||[]);
+  const [fillPlan, setFillPlan]   = useState(()=>S.get("v2_fillplan")||[]); /* مقترح تشغيل العيادات — منفصل عن الجدول */
   HOLIDAYS = buildHolidayMap(holidays);
   applyPosSSOverrides(settings?.adminPosSS);
 
@@ -4733,6 +4748,8 @@ function App() {
   useEffect(()=>S.set("v2_night",nightData),[nightData]);
   useEffect(()=>S.set("v2_cov",coverages),[coverages]);
   useEffect(()=>S.set("v2_settings",settings),[settings]);
+  useEffect(()=>S.set("v2_fillplan",fillPlan),[fillPlan]);
+  useEffect(()=>{ window.__fillPlan=fillPlan; window.__setFillPlan=setFillPlan; },[fillPlan]); /* للنسخ الاحتياطي والاسترجاع */
   useEffect(()=>{ S.set("v2_holidays",holidays); HOLIDAYS=buildHolidayMap(holidays); },[holidays]);
   useEffect(()=>S.set("v2_audit",audit),[audit]);
   useEffect(()=>S.set("v2_users",users),[users]);
@@ -4852,6 +4869,7 @@ function App() {
         if(remote.holidays){ setHolidays(remote.holidays); HOLIDAYS=buildHolidayMap(remote.holidays); }
         if(remote.audit) setAudit(remote.audit);
         if(remote.users && remote.users.length) setUsers(remote.users);
+        if(remote.fillPlan) setFillPlan(remote.fillPlan);
       }
       // ── تهيئة "النسخة المعتمدة" اعتماداً على نفس البيانات التي انتهينا إليها فعلاً (بعد أي تحميل من السحابة) — لا قبله، حتى لا تظهر "تغييرات غير معتمدة" وهمية بسبب فارق توقيت التحميل ──
       setOfficial(remote?.official ? { nightData:remote.official.nightData, coverages:remote.official.coverages } : { nightData: remote?.nightData || nightData, coverages: remote?.coverages || coverages });
@@ -4874,12 +4892,23 @@ function App() {
     setCloudSyncState("syncing");
     if(cloudSaveTimer.current) clearTimeout(cloudSaveTimer.current);
     cloudSaveTimer.current = setTimeout(()=>{
-      cloudSaveState({ doctors, leaves, nightData, coverages, settings, holidays, audit, users, official })
+      cloudSaveState({ doctors, leaves, nightData, coverages, settings, holidays, audit, users, official, fillPlan })
         .then(ok=>setCloudSyncState(ok?"synced":"error"))
         .catch(()=>setCloudSyncState("error"));
     }, 1500);
     return ()=>{ if(cloudSaveTimer.current) clearTimeout(cloudSaveTimer.current); };
-  },[cloudReady, cloudSafeToSave, doctors, leaves, nightData, coverages, settings, holidays, audit, users, official]);
+  },[cloudReady, cloudSafeToSave, doctors, leaves, nightData, coverages, settings, holidays, audit, users, official, fillPlan]);
+  /* ── نقل تلقائي: أي «تشغيل عيادة» حُفظ سابقاً كتغطية حقيقية يُنقل لخطة التشغيل ويُحذف من الجدول (والمعتمد) ── */
+  useEffect(()=>{
+    if(!cloudReady) return;
+    const moved=coverages.filter(c=>c.reason==="fill"); const offFill=(official?.coverages||[]).some(c=>c.reason==="fill");
+    if(!moved.length && !offFill) return;
+    if(moved.length){
+      setFillPlan(fp=>{ const cur=fp||[]; const add=moved.filter(m=>!cur.some(f=>f.date===m.date && f.period===m.period && f.absentId===m.absentId)).map(m=>({ id:uid(), absentId:m.absentId, date:m.date, period:m.period, coverDoctorId:m.coverDoctorId })); return [...cur,...add]; });
+      _setCoverages(cs=>cs.filter(c=>c.reason!=="fill"));
+    }
+    if(offFill) setOfficial(o=>o?{ ...o, coverages:(o.coverages||[]).filter(c=>c.reason!=="fill") }:o);
+  },[cloudReady, coverages, official]);
 
   const cloudSyncNow = async () => {
     setCloudSyncState("syncing"); showToast("جارٍ التحديث من السحابة…");
@@ -4894,6 +4923,7 @@ function App() {
         if(remote.holidays){ setHolidays(remote.holidays); HOLIDAYS=buildHolidayMap(remote.holidays); }
         if(remote.audit) setAudit(remote.audit);
         if(remote.users && remote.users.length) setUsers(remote.users);
+        if(remote.fillPlan) setFillPlan(remote.fillPlan);
         if(remote.official) setOfficial({ nightData:remote.official.nightData, coverages:remote.official.coverages }); // تطبيع نفس القديم
         setCloudSyncState("synced"); setCloudSafeToSave(true); showToast("✓ تم التحديث بأحدث بيانات من كل الأجهزة");
       } else { setCloudSafeToSave(true); showToast("لا توجد بيانات سحابية محفوظة بعد — سيُنشأ أول نسخة عند أي تعديل","warn"); }
@@ -4934,7 +4964,7 @@ function App() {
         quickLeave={close=><LeavesPage quick onClose={close} onApprove={approve} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />} />}
       {page==="engine" && <EnginePage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setNight={setNight} setCoverages={setCoverages} showToast={showToast} logAudit={logAudit} settings={settings} holidays={holidays} onApprove={approve} />}
       {page==="leaves" && <LeavesPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />}
-      {page==="fill" && <FillPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setCoverages={setCoverages} showToast={showToast} logAudit={logAudit} settings={settings} />}
+      {page==="fill" && <FillPage doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} fillPlan={fillPlan} setFillPlan={setFillPlan} showToast={showToast} logAudit={logAudit} settings={settings} />}
       {page==="doctors" && <DoctorsPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setDoctors={setDoctors} showToast={showToast} logAudit={logAudit} />}
       {(page==="stats"||page==="reports") && <StatsPage doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} settings={settings} initialTab={page==="reports"?"reports":undefined} />}
       {page==="fairness" && <FairnessPage doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} />}
