@@ -1305,6 +1305,8 @@ const SLOT_COMMIT = { clinic:"عيادة", clinic_am:"عيادة", clinic_pm:"ع
 // ── ترتيب قوائم اختيار البديل بنفس معيار "التغطية التلقائية": المتفرّغ وأصحاب العمل المرن (إداري/تدقيق/افتراضي) يتنافسون معاً بعدد التغطيات فقط — بدل وضع "المتفرّغ" دائماً أولاً فيتكدّس العبء على نفس الطبيب ──
 const FLEX_SLOTS = ["admin","audit","virtual"];
 const pickGroup = a => a.status==="free" ? 0 : a.status==="warn" ? (a.flex?0:1) : a.status==="busy" ? 2 : 3;
+/* رغبة الطبيب في يوم الأسبوع: -1 يرغب · 0 محايد · 1 لا يرغب (blockedDays) */
+const prefOf = (d, di) => (d && (d.blockedDays||[]).includes(di)) ? 1 : (d && (d.prefDays||[]).includes(di)) ? -1 : 0;
 const rankPickList = (list, di, period) => { const out = list.map(a=>{ const sl=getSlot(a.doc,di,period); const flex = a.status!=="leave" && FLEX_SLOTS.includes(sl); return (a.status==="busy" && flex) ? { ...a, status:"warn", flex:true, commit:SLOT_COMMIT[sl]||"عمل مرن", busyType:null } : { ...a, flex }; }).sort((a,b)=> (pickGroup(a)-pickGroup(b)) || ((a.load||0)-(b.load||0))); if(out[0] && pickGroup(out[0])===0) out[0] = { ...out[0], best:true }; return out; };
 
 // ════════ قائمة "إضافة طبيب" المسائي — عرض واضح لعدد المناوبات/التغطيات (٣ أشهر) + اقتراح الأنسب ════════
@@ -1401,9 +1403,12 @@ function Ring({ pct }){ const r=54, circ=2*Math.PI*r; const [off,setOff]=useStat
     <defs><linearGradient id="gaugeGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor={C.primary}/><stop offset="1" stopColor={C.eve}/></linearGradient></defs>
   </svg>
 ); }
-function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, settings, quickLeave }) {
+function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, settings, quickLeave, leaveReqs, onApproveReq, onRejectReq }) {
   const now = new Date();
   const [qOpen, setQOpen] = useState(false);
+  const [rejId, setRejId] = useState(null); const [rejWhy, setRejWhy] = useState("");
+  const [closedMap, setClosedMap] = useState({});
+  const pendingReqs = (leaveReqs||[]).filter(r=>r.status==="pending" && fd(r.doctorId)).sort((a,b)=>a.start.localeCompare(b.start));
   const restRule = settings?.restRule!==false;
   const ana = useMemo(()=>analyzeMonth(now.getFullYear(), now.getMonth(), doctors, leaves, nightData, coverages, restRule), [doctors,leaves,nightData,coverages,restRule]);
   const capEve = +(settings?.capEvening ?? CAP_EVENING) || CAP_EVENING, capLv = +(settings?.capLeaveDay ?? CAP_LEAVE_DAY) || CAP_LEAVE_DAY;
@@ -1418,7 +1423,7 @@ function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, s
   md.forEach(date=>{ const onLv=doctors.filter(d=>onLeave(d,date,leaves)).length; if(onLv>=capLv) alerts.push(1); });
 
   /* ── أرقام الشهر ── */
-  const eveningSlots = md.reduce((a,d)=>a+(((nightData[d]||{}).doctors||[]).length),0);
+  const eveningSlots = md.reduce((a,d)=>{ const di=dayIdx(d); return a+(((nightData[d]||{}).doctors||[]).filter(id=>!((fd(id)||{}).nightDays||[]).includes(di)).length); },0); /* بدون المسائي الثابت */
   const eveDays = md.filter(d=>((nightData[d]||{}).doctors||[]).length>0).length;
   const covMonth = coverages.filter(c=>c.date.startsWith(mPre)).length + md.reduce((a,d)=>{ const cv=(nightData[d]||{}).coverages||{}; return a+["am","pm","nextAm"].reduce((b,s)=>b+((cv[s]||[]).length),0); },0);
   const leavesMonth = leaves.filter(l=> l.start<=md[md.length-1] && l.end>=md[0]).length;
@@ -1497,10 +1502,37 @@ function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, s
       </div>
     </div>
 
+    {/* ═══ طلبات الإجازات من الأطباء ═══ */}
+    {onApproveReq && pendingReqs.length>0 && <div className="card" style={{ padding:18, marginBottom:16, border:`1.5px solid ${C.primary}` }}>
+      <Head ic="📥" t={`طلبات الإجازات (${pendingReqs.length})`} sub="من صفحات الأطباء — وافق ثم اختر من يغطي" />
+      {pendingReqs.map((r,i)=>{ const d=fd(r.doctorId); const ds=[]; for(let x=new Date(r.start); x<=new Date(r.end); x.setDate(x.getDate()+1)){ const s0=x.toISOString().split("T")[0]; if(dayIdx(s0)>=0 && !holidayInfo(s0)) ds.push(s0); }
+        const clin=ds.reduce((a,dt)=>a+["am","pm"].filter(p=>(!r.period||r.period===p) && isClinic(getSlot(d,dayIdx(dt),p))).length,0);
+        const eves=ds.filter(dt=>((nightData[dt]||{}).doctors||[]).includes(d.id) && (!r.period||r.period==="pm")).length;
+        const closed = closedMap[r.id] ?? (r.type!=="permission");
+        return <div key={r.id} style={{ padding:"12px 0", borderTop:i?`1px solid ${C.line2}`:"none" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}>
+            <Av d={d} size={34}/>
+            <div style={{ flex:1, minWidth:180 }}>
+              <div style={{ fontSize:13.5, fontWeight:800 }}>د.{d.name} · {REQ_TYPES[r.type]||r.type}</div>
+              <div style={{ fontSize:12, color:C.sub }}>{r.start===r.end?`${DAYS[dayIdx(r.start)]||""} ${dmy(r.start)}`:`${dmy(r.start)} ← ${dmy(r.end)} (${ds.length} يوم عمل)`}{r.period?` · ${r.period==="am"?"الصباح":"الظهر"}`:""}{r.note?<span style={{ color:C.muted }}> · «{r.note}»</span>:null}</div>
+              <div style={{ fontSize:11.5, color:clin||eves?C.warn:C.ok, fontWeight:700, marginTop:2 }}>{clin||eves ? `الأثر: ${clin?`${clin} عيادة`:""}${clin&&eves?" · ":""}${eves?`${eves} مسائي`:""}` : "✓ لا عيادات ولا مسائي في هذه الفترة"}</div>
+            </div>
+            {r.type!=="permission" && <label style={{ display:"flex", alignItems:"center", gap:6, fontSize:12, color:C.sub, cursor:"pointer" }}><input type="checkbox" checked={closed} onChange={e=>setClosedMap(m=>({ ...m, [r.id]:e.target.checked }))} /> العيادة مغلقة</label>}
+          </div>
+          {rejId===r.id ? <div style={{ display:"flex", gap:8, marginTop:10, flexWrap:"wrap" }}>
+              <input value={rejWhy} onChange={e=>setRejWhy(e.target.value)} placeholder="سبب الرفض (يظهر للطبيب)" style={{ ...sIn, flex:"2 1 200px" }} />
+              <button onClick={()=>{ onRejectReq(r,rejWhy.trim()); setRejId(null); setRejWhy(""); }} style={{ ...sBtn(C.err), flex:"1 1 100px" }}>تأكيد الرفض</button>
+              <button onClick={()=>setRejId(null)} style={{ ...sGhost, flex:"0 1 80px" }}>إلغاء</button></div>
+          : <div style={{ display:"flex", gap:8, marginTop:10 }}>
+              <button onClick={()=>{ const nid=onApproveReq(r,closed); if(nid) setQOpen({ id:nid }); }} style={{ ...sBtn(C.primary), flex:2 }}>✓ موافقة واختيار من يغطي</button>
+              <button onClick={()=>{ setRejId(r.id); setRejWhy(""); }} style={{ ...sGhost, flex:1, color:C.err }}>✕ رفض</button></div>}
+        </div>; })}
+    </div>}
+
     {/* ═══ أبرز الأرقام ═══ */}
     <div className="dsh-kpi">
       <Tile ic="🩺" bg={gapsUp.length?"var(--warnSoft)":"var(--okSoft)"} fg={gapsUp.length?C.warn:C.ok} v={gapsUp.length} l="عيادات مكشوفة قادمة" sub={ana.conflicts.length?`⛔ ${ana.conflicts.length} تعارض`:gapsUp.length?"تحتاج تغطية":"✓ كلها مغطّاة"} go="engine" alert={gapsUp.length>0||ana.conflicts.length>0} />
-      <Tile ic="🌙" bg="var(--eveSoft)" fg="var(--eve)" v={eveningSlots} l="مناوبة مسائية" sub={`${eveDays} يوم · ${MONTHS[now.getMonth()]}`} go="engine" />
+      <Tile ic="🌙" bg="var(--eveSoft)" fg="var(--eve)" v={eveningSlots} l="مناوبة مسائية" sub={`بدون الثابتين · ${MONTHS[now.getMonth()]}`} go="engine" />
       <Tile ic="🔄" bg="var(--primarySoft)" fg={C.primary} v={covMonth} l="تغطية هذا الشهر" sub="مسجّلة ومعتمدة" go="stats" />
       <Tile ic="🏖" bg="var(--warnSoft)" fg="#B7701B" v={leavesMonth} l="إجازة هذا الشهر" sub={lvToday.length?`${lvToday.length} في إجازة اليوم`:"لا أحد في إجازة اليوم"} go="leaves" />
     </div>
@@ -1551,7 +1583,7 @@ function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, s
           <div style={{ flex:1 }}><div style={{ fontSize:16, fontWeight:800 }}>إجازة أو استئذان</div><div style={{ fontSize:11.5, color:C.muted }}>سجّل ← اختر من يغطي ← اعتمد، ينعكس على الجدول مباشرة</div></div>
           <button onClick={()=>setQOpen(false)} style={{ ...sGhost, width:36, height:36, padding:0, fontSize:16 }}>✕</button>
         </div>
-        {quickLeave(()=>setQOpen(false))}
+        {quickLeave(()=>setQOpen(false), qOpen&&qOpen.id)}
       </div>
     </div>}
   </div>;
@@ -1610,6 +1642,18 @@ async function cloudLoadState(){
   if(!res.ok){ const t=await res.text(); throw new Error("load-failed: "+res.status+" "+t.slice(0,150)); }
   const j=await res.json();
   return j||null;
+}
+/* طلبات الإجازات من الأطباء — مسار منفصل حتى لا يكتب حساب الطبيب فوق بيانات القسم */
+async function cloudReqAll(){
+  const idToken=await getAnonToken(); const base=FIREBASE_DEFAULT.dbUrl.replace(/\/+$/,"");
+  const res=await fetch(`${base}/app/requests.json?auth=${encodeURIComponent(idToken)}`,{cache:"no-store"});
+  if(!res.ok) throw new Error("req-load-failed "+res.status);
+  const j=await res.json(); return j?Object.values(j):[];
+}
+async function cloudReqPut(req){
+  const idToken=await getAnonToken(); const base=FIREBASE_DEFAULT.dbUrl.replace(/\/+$/,"");
+  const res=await fetch(`${base}/app/requests/${encodeURIComponent(req.id)}.json?auth=${encodeURIComponent(idToken)}`,{ method:"PUT", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(req) });
+  if(!res.ok) throw new Error("req-save-failed "+res.status); return true;
 }
 async function cloudSaveState(state){
   const idToken=await getAnonToken();
@@ -2148,6 +2192,7 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
   useEffect(()=>S.set("v2_dayreq",dayReq),[dayReq]);
   const [showSetup, setShowSetup] = useState(false);
   const [openStep,setOpenStep] = useState(null);
+  const [fillAsk,setFillAsk] = useState(false);
   const [trimPick, setTrimPick] = useState(null); // {date, target} — عند تخفيض العدد لأقل من المعيّنين حالياً
   const setReq = (date,n) => { const val=Math.max(0,n); setDayReq(r=>({ ...r, [date]:val })); setNight(nd=> nd[date] ? {...nd, [date]:{...nd[date], eveningSlots:val}} : nd); };
   const decDay = (date,target) => { const assigned=(nightData[date]?.doctors)||[]; if(target>=0 && assigned.length>target){ setTrimPick({date,target}); } else { setReq(date,target); } };
@@ -2171,14 +2216,14 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
     days.forEach(({date,di})=>{
       const need=needOf(date); if(need<=0) return;
       const cur=(n[date]?.doctors)?[...n[date].doctors]:[];
-      const eligible = doctors.filter(d=>(d.nightDays||[]).includes(di) && !onLeave(d,date,leaves,"eve") && !(d.blockedDays||[]).includes(di) && !cur.includes(d.id));
+      const eligible = doctors.filter(d=>(d.nightDays||[]).includes(di) && !onLeave(d,date,leaves,"eve") && !cur.includes(d.id));
       eligible.sort((a,b)=> (usage[a.id]-usage[b.id]) || (recency(a)-recency(b)) || a.name.localeCompare(b.name,"ar"));
       eligible.forEach(d=>{ if(cur.length<need){ cur.push(d.id); usage[d.id]++; lastAssigned[d.id]=date; } });
       n[date]={ ...(n[date]||{coverages:{am:[],pm:[],nextAm:[]},note:""}), doctors:cur, eveningSlots:need };
     });
     return n; }); logAudit&&logAudit("توزيع الأطباء أصحاب الأيام الثابتة"); showToast("تم وضع أصحاب الأيام الثابتة — والباقي فارغ"); };
   const fillRef = React.useRef({ leftover:0, report:null });
-  const fillAvailable = () => {
+  const fillAvailable = (usePref=false) => { /* usePref: «حسب رغبة الأطباء» — الرغبة لا تُستخدم في أي مكان آخر */
     const planFill = (allowCommitted) => {
       setNight(nd=>{
         const n={...nd}; let leftover=0;
@@ -2206,10 +2251,11 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
           const nDi=dayIdx(ndd);                                                       // فهرس يوم الغد (-1 لو عطلة)
           const mornFreeNext = d => nDi<0 ? true : !DIRECT_SLOTS.includes(getSlot(d,nDi,"am")); // صباح الغد فارغ؟
           const base = d => !((d.nightDays||[]).length>0)                              // أصحاب المسائي الثابت لا يدخلون الإضافي
-                          && !cur.includes(d.id) && !onLeave(d,date,leaves,"eve") && !(d.blockedDays||[]).includes(di)
+                          && !cur.includes(d.id) && !onLeave(d,date,leaves,"eve") && !(usePref && (d.blockedDays||[]).includes(di))
                           && !(settings?.capOnePerMonth && (thisMoUsage[d.id]||0)>=1); // حدّ أقصى مناوبة واحدة بالشهر (إن كان مفعَّلاً) — مَن أخذ مناوبته هذا الشهر لا يُختار مجدداً حتى لو بقيت أيام فارغة
           // ── فصل تام بين "عدد المناوبات" و"العبء النهاري": المناوبة تناوب إجباري متساوٍ بحت، لا يتأثر بعبء العيادات النهارية إطلاقاً ──
           const rank = (a,b)=> (usage[a.id]-usage[b.id])                               // ① الأقل مناوبات (هذه السنة) — المعيار الحاسم الوحيد للعدد
+                            || (usePref ? prefOf(a,di)-prefOf(b,di) : 0)                 // ①ب (حسب الرغبة فقط) يُقدَّم من «يرغب» بهذا اليوم
                             || ((weekdayUsage[a.id][di]||0)-(weekdayUsage[b.id][di]||0)) // ②  الأقل مناوبات لنفس يوم الأسبوع هذا تحديداً
                             || ((mornFreeNext(a)?0:1)-(mornFreeNext(b)?0:1))            // ③ يُفضّل من صباح غده فارغ (سلامة راحته، لا عبء)
                             || (recency(a)-recency(b))                                  // ④ من مرّت عليه مدة أطول منذ آخر مناوبة (لا الأبجدية)
@@ -2242,7 +2288,7 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
                 const repeatedHere = assigned.find(id=>{ const dd=doctors.find(x=>x.id===id); return dd && (dd.nightDays||[]).length===0 && cnt[id]===maxV; });
                 if(!repeatedHere) continue;
                 if(onLeave(zd,date,leaves,"eve")) continue;
-                if((zd.blockedDays||[]).includes(di)) continue;
+                if(usePref && (zd.blockedDays||[]).includes(di)) continue;
                 if(assigned.includes(zd.id)) continue;
                 const prevEve=((n[prevCalDay(date)]||{}).doctors)||[];
                 if(prevEve.includes(zd.id)) continue;
@@ -2311,7 +2357,7 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
     return { eve, cov };
   };
   const quickAddOptions = (date, di, assignedIds) => {
-    const list = doctors.filter(d=>!assignedIds.includes(d.id) && !(d.blockedDays||[]).includes(di)).map(d=>{
+    const list = doctors.filter(d=>!assignedIds.includes(d.id)).map(d=>{
       const lv=onLeave(d,date,leaves,"eve"); const fixedHere=(d.nightDays||[]).includes(di); const fixedAny=(d.nightDays||[]).length>0;
       const rank=lv?3:fixedHere?0:fixedAny?2:1;
       let note=null, m0=null,m1=null,m2=null;
@@ -2587,8 +2633,12 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
           <div style={{ height:8, background:"var(--surface2)", borderRadius:5, overflow:"hidden", marginBottom:12 }}><div style={{ width:Math.min(100,pct)+"%", height:"100%", background:s2?C.ok:"var(--eve)" }} /></div>
           <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:10 }}>
             <button onClick={distributeFixed} style={mini}>⚡ توزيع الثابتين</button>
-            <button onClick={fillAvailable} style={mini}>🌙 إكمال الباقي بالمتاح</button>
+            <button onClick={()=>setFillAsk(v=>!v)} style={{ ...mini, ...(fillAsk?{ borderColor:C.primary, color:C.primary }:{}) }}>🌙 إكمال الباقي بالمتاح {fillAsk?"▲":"▼"}</button>
           </div>
+          {fillAsk && <div className="fade" style={{ display:"flex", gap:8, flexWrap:"wrap", padding:10, borderRadius:12, background:"var(--surface2)", marginBottom:10 }}>
+            <button onClick={()=>{ setFillAsk(false); fillAvailable(false); }} style={{ ...sGhost, flex:"1 1 180px", padding:"10px 12px", textAlign:"start" }}><div style={{ fontWeight:800, fontSize:13 }}>⚖️ بالتساوي</div><div style={{ fontSize:11, color:C.muted, fontWeight:500 }}>الأقل مناوبات أولاً، بدون النظر للرغبات</div></button>
+            <button onClick={()=>{ setFillAsk(false); fillAvailable(true); }} style={{ ...sGhost, flex:"1 1 180px", padding:"10px 12px", textAlign:"start", borderColor:C.ok }}><div style={{ fontWeight:800, fontSize:13, color:C.ok }}>👍 حسب رغبة الأطباء</div><div style={{ fontSize:11, color:C.muted, fontWeight:500 }}>العدالة أولاً، ثم من «يرغب» باليوم، ولا يُكلَّف أحد في يوم «لا يرغب»</div></button>
+          </div>}
           {missEve.length>0 ? <>
             <div style={{ fontSize:12, fontWeight:800, color:C.sub, margin:"4px 0 6px" }}>أيام ينقصها مسائي ({missEve.length}) — اضغط اليوم لإدارته:</div>
             <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
@@ -3078,8 +3128,8 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
 }
 
 // ════════════════════════════════ LEAVES ════════════════════════════════
-function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeaves, setCoverages, setNight, showToast, logAudit, settings, quick, onClose, onApprove }) {
-  const [quickId, setQuickId] = useState(null);
+function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeaves, setCoverages, setNight, showToast, logAudit, settings, quick, onClose, onApprove, initialQuickId }) {
+  const [quickId, setQuickId] = useState(initialQuickId||null);
   const restRule = settings?.restRule!==false;
   const TYPES = { annual:"سنوية", sick:"مرضية", emergency:"طارئة", permission:"استئذان", other:"أخرى" };
   const PERIOD_AR = { "":"اليوم كامل", am:"الصباح فقط", pm:"الظهر فقط" };
@@ -3376,10 +3426,13 @@ function DoctorsPage({ doctors, leaves, nightData, coverages, today, fd, setDoct
   const setSlot = (id,di,p,v) => setDoctors(ds=>ds.map(d=>{ if(d.id!==id)return d; const sched={...d.sched}; sched[di]={...sched[di],[p]:v}; const patch={...d,sched}; if(p==="eve"){ patch.nightDays=[0,1,2,3,4].filter(x=>sched[x]&&sched[x].eve); } return patch; }));
   const copySched = (id,fromId) => { const src=fd(fromId); if(!src) return; setDoctors(ds=>ds.map(d=>{ if(d.id!==id) return d; const sched={}; for(let i=0;i<5;i++) sched[i]={ am:getSlot(src,i,"am")||"", pm:getSlot(src,i,"pm")||"", eve:(src.sched?.[i]?.eve)||((src.nightDays||[]).includes(i)?"clinic":"") }; return { ...d, sched, nightDays:[0,1,2,3,4].filter(x=>sched[x].eve) }; })); showToast(`نُسخ جدول د.${src.name}`); };
   const clearSched = id => setDoctors(ds=>ds.map(d=>d.id!==id?d:{ ...d, nightDays:[], sched:{0:{am:"",pm:"",eve:""},1:{am:"",pm:"",eve:""},2:{am:"",pm:"",eve:""},3:{am:"",pm:"",eve:""},4:{am:"",pm:"",eve:""}} }));
-  const toggleBlocked = (id,di) => setDoctors(ds=>ds.map(d=>{ if(d.id!==id) return d; const b=new Set(d.blockedDays||[]); b.has(di)?b.delete(di):b.add(di); return { ...d, blockedDays:[...b].sort() }; }));
+  /* محايد ← 👍 يرغب ← ⛔ لا يرغب ← محايد */
+  const toggleBlocked = (id,di) => setDoctors(ds=>ds.map(d=>{ if(d.id!==id) return d; const b=new Set(d.blockedDays||[]), p=new Set(d.prefDays||[]);
+    if(p.has(di)){ p.delete(di); b.add(di); } else if(b.has(di)){ b.delete(di); } else { p.add(di); }
+    return { ...d, blockedDays:[...b].sort(), prefDays:[...p].sort() }; }));
   const del = id => { const dn=fd(id)?.name||""; setDoctors(ds=>ds.filter(d=>d.id!==id)); logAudit&&logAudit(`حذف طبيب: د.${dn}`); };
   const [y,m]=today.split("-"); const monthPre=`${y}-${m}`;
-  const eveCountThisMonth = id => Object.keys(nightData||{}).filter(dt=>dt.startsWith(monthPre) && ((nightData[dt]||{}).doctors||[]).includes(id)).length;
+  const eveCountThisMonth = id => { const nd=(fd(id)||{}).nightDays||[]; return Object.keys(nightData||{}).filter(dt=>dt.startsWith(monthPre) && ((nightData[dt]||{}).doctors||[]).includes(id) && !nd.includes(dayIdx(dt))).length; }; /* بدون الثابت */
   const covCountThisMonth = id => (coverages||[]).filter(c=>c.coverDoctorId===id && String(c.date).startsWith(monthPre)).length + Object.keys(nightData||{}).filter(dt=>dt.startsWith(monthPre)).reduce((a,dt)=>{ const cv=(nightData[dt]||{}).coverages||{}; return a+["am","pm","nextAm"].reduce((b,s)=>b+((cv[s]||[]).filter(x=>x===id).length),0); },0);
   const activeLeaveOf = id => (leaves||[]).find(l=>l.doctorId===id && today>=l.start && today<=l.end);
   const nextLeaveOf = id => (leaves||[]).filter(l=>l.doctorId===id && l.start>today).sort((a,b)=>a.start.localeCompare(b.start))[0];
@@ -3536,10 +3589,10 @@ function DoctorsPage({ doctors, leaves, nightData, coverages, today, fd, setDoct
               </div>)}
             </div>
 
-            <div style={{ fontSize:12.5, fontWeight:800, margin:"14px 0 4px" }}>⛔ أيام لا يُكلَّف فيها بمسائي إضافي</div>
-            <div style={{ fontSize:10.5, color:C.muted, marginBottom:6 }}>عند التوزيع التلقائي أو اقتراح البدلاء لا يُختار في هذه الأيام (مثلاً لظرف ثابت).</div>
+            <div style={{ fontSize:12.5, fontWeight:800, margin:"14px 0 4px" }}>🗓 رغبته في أيام المناوبة</div>
+            <div style={{ fontSize:10.5, color:C.muted, marginBottom:6 }}>اضغط اليوم للتبديل: محايد ← <b style={{ color:C.ok }}>👍 يرغب</b> ← <b style={{ color:C.err }}>⛔ لا يرغب</b>. تُستخدم فقط عند «إكمال الباقي بالمتاح ← 👍 حسب رغبة الأطباء» في الدوام والتغطيات، ولا تؤثر على أي شيء آخر.</div>
             <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:14 }}>
-              {[0,1,2,3,4].map(di=>{ const on=(d.blockedDays||[]).includes(di); return <button key={di} onClick={()=>toggleBlocked(d.id,di)} style={{ border:`1.5px solid ${on?C.err:C.line}`, background:on?"var(--dangerSoft)":"var(--surface)", color:on?C.err:C.sub, borderRadius:999, padding:"6px 14px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{on?"⛔ ":""}{DAYS[di]}</button>; })}
+              {[0,1,2,3,4].map(di=>{ const pf=prefOf(d,di); const col=pf>0?C.err:pf<0?C.ok:C.sub; return <button key={di} onClick={()=>toggleBlocked(d.id,di)} style={{ border:`1.5px solid ${pf>0?C.err:pf<0?C.ok:C.line}`, background:pf>0?"var(--dangerSoft)":pf<0?"var(--okSoft)":"var(--surface)", color:col, borderRadius:999, padding:"6px 14px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{pf>0?"⛔ ":pf<0?"👍 ":""}{DAYS[di]}</button>; })}
             </div>
 
             <div style={{ display:"flex", gap:8 }}>
@@ -3589,7 +3642,7 @@ function StatsPage({ doctors, leaves, nightData, coverages, today, fd, settings,
     const eff = Math.max(0, workdaysN - annualDays);
     const target = Math.round(directTarget(d) * eff / 5);
     const oc = clinicOccupancy(d, md, nightData, coverages, leaves);
-    const occ = { own:oc.own, scheduled:oc.scheduled, away:oc.coveredAway+oc.onLeaveMissed, covers:sess.covers, evening:sess.evening, total:oc.own+sess.covers+sess.evening };
+    const occ = { own:oc.own+sess.eveningFixed, scheduled:oc.scheduled+sess.eveningFixed, away:oc.coveredAway+oc.onLeaveMissed, covers:sess.covers, evening:sess.eveningExtra, total:oc.own+sess.covers+sess.evening };
     let st = loadStatus(sess.care,target);
     if(annualDays>0 && st.key==="na") st = { key:"leave", color:"#2563EB", label:"في إجازة سنوية" };
     const ratio = target ? sess.care/target : -1;
@@ -3601,7 +3654,7 @@ function StatsPage({ doctors, leaves, nightData, coverages, today, fd, settings,
   const OCC_COL = { own:C.primary, covers:"#E0982B", evening:"var(--eve)" };
   const totalCov = overview.reduce((a,o)=>a+o.sess.covers,0);
   const absentCov = overview.reduce((a,o)=>a+o.sess.absentCovered,0);
-  const totalEve = overview.reduce((a,o)=>a+o.sess.evening,0);
+  const totalEve = overview.reduce((a,o)=>a+o.sess.eveningExtra,0); /* المسائي الثابت جزء من الجدول الأساسي */
   const lvDays = overview.reduce((a,o)=>a+o.annualDays+o.otherLeaveDays,0);
   const annSum = overview.reduce((a,o)=>a+o.annualDays,0);
   const ST_ORDER = [["over","أكثر من المطلوب","#064E3B"],["meets","مطابق","#16A34A"],["under","ناقص","#CA8A04"],["vlow","ناقص جداً","#DC2626"],["leave","إجازة سنوية","#2563EB"]];
@@ -3616,7 +3669,7 @@ function StatsPage({ doctors, leaves, nightData, coverages, today, fd, settings,
   const printWorkload = (list,titleSuffix="") => {
     const css = `<style>.bdg{padding:3px 12px;border-radius:20px;font-size:11px;font-weight:700;color:#fff;display:inline-block}.lgnd{display:flex;flex-wrap:wrap;gap:12px;margin:0 0 12px}.lgnd span{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569}.lgnd i{width:14px;height:14px;border-radius:4px;display:inline-block}</style>`;
     const legend = `<div class="lgnd">${ST_ORDER.map(([k,l,c])=>`<span><i style="background:${c}"></i>${l}</span>`).join("")}</div>`;
-    const rows = list.map(({d,sess,target,annualDays=0,st})=>{ const pct=target?Math.round(sess.care/target*100):0; return `<tr><td style="text-align:start;font-weight:700">د.${d.name}</td><td>${rankLabel(rankOf(d))}</td><td><b style="color:${st.color}">${sess.care}</b></td><td>${target}</td><td>${pct}%</td><td>${sess.evening}</td><td>${sess.covers}</td><td>${annualDays?`${annualDays}ي`:"—"}</td><td><span class="bdg" style="background:${st.color}">${st.label}</span></td></tr>`; }).join("");
+    const rows = list.map(({d,sess,target,annualDays=0,st})=>{ const pct=target?Math.round(sess.care/target*100):0; return `<tr><td style="text-align:start;font-weight:700">د.${d.name}</td><td>${rankLabel(rankOf(d))}</td><td><b style="color:${st.color}">${sess.care}</b></td><td>${target}</td><td>${pct}%</td><td>${sess.eveningExtra}</td><td>${sess.covers}</td><td>${annualDays?`${annualDays}ي`:"—"}</td><td><span class="bdg" style="background:${st.color}">${st.label}</span></td></tr>`; }).join("");
     const table = `<table><thead><tr><th style="text-align:start">الطبيب</th><th>الدرجة</th><th>الرعاية</th><th>المطلوب</th><th>النسبة</th><th>المسائي</th><th>التغطيات</th><th>إجازة سنوية</th><th>الحالة</th></tr></thead><tbody>${rows}</tbody></table><p style="margin-top:10px">المعيار: الرعاية الفعلية مقابل الهدف (${period.label}). المسائي يُحتسب فترتين. <b>أيام الإجازة السنوية مُستثناة من المطلوب</b>، أما المرضية/الطارئة/الأخرى فتبقى ضمن الاحتساب.</p>`;
     printDoc(`العبء الوظيفي${titleSuffix} — ${period.label}`, css+legend+table, true);
   };
@@ -3790,9 +3843,9 @@ function StatsPage({ doctors, leaves, nightData, coverages, today, fd, settings,
             <button onClick={()=>rep.printDoctorTimetable(sd)} style={{ ...sGhost, flex:1, minWidth:130 }}>🗓 الجدول الشهري التفصيلي</button>
           </div>
           <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:16 }}>
-            {stat("رعاية مباشرة",sess.care,C.primary)}{stat("دعم",sess.support,"#64748b")}{stat("مسائي",sess.evening,"var(--eve)")}{stat("تغطيات",cov.length,"var(--primary-d)")}{stat("إجازات",myLeaves.length,C.warn)}{stat("إجمالي العمل",sess.total,"var(--ink)")}
+            {stat("رعاية مباشرة",sess.care,C.primary)}{stat("دعم",sess.support,"#64748b")}{stat("مناوبات مسائية",sess.eveningExtra,"var(--eve)")}{stat("تغطيات",cov.length,"var(--primary-d)")}{stat("إجازات",myLeaves.length,C.warn)}{stat("إجمالي العمل",sess.total,"var(--ink)")}
           </div>
-          {(()=>{ const oc=clinicOccupancy(sd, md, nightData, coverages, leaves); const o={ own:oc.own, covers:sess.covers, evening:sess.evening }; const tot=o.own+o.covers+o.evening; return (
+          {(()=>{ const oc=clinicOccupancy(sd, md, nightData, coverages, leaves); const o={ own:oc.own+sess.eveningFixed, covers:sess.covers, evening:sess.eveningExtra }; const tot=o.own+o.covers+o.evening; return (
           <div style={{ background:"var(--surface2)", border:`1px solid ${C.line2}`, borderRadius:12, padding:13, marginBottom:12 }}>
             <div style={{ display:"flex", alignItems:"baseline", marginBottom:8 }}><div style={{ flex:1, fontSize:12.5, fontWeight:800 }}>🏥 إشغال العيادات</div><div style={{ fontSize:18, fontWeight:800 }}>{tot}</div></div>
             <div style={{ display:"flex", height:10, borderRadius:6, overflow:"hidden", background:"var(--surface)" }}>{[["own",o.own],["covers",o.covers],["evening",o.evening]].map(([k,v])=>v>0&&<div key={k} style={{ width:(v/Math.max(1,tot)*100)+"%", background:OCC_COL[k] }} />)}</div>
@@ -4334,7 +4387,8 @@ function makeReports({ doctors, leaves, nightData, coverages, fd, settings, date
   const slotT = (d,di,p)=>{ const sl=(d.sched?.[di]?.[p])||""; return sl?SLOT_AR[sl]||sl:"—"; };
   const perTxt = p => p==="am"?"عيادة الصباح":p==="pm"?"عيادة الظهر":p==="nextAm"?"عيادة صباح الغد":"العيادة المسائية";
   const covsOf = d => { const out=[]; coverages.filter(c=>c.coverDoctorId===d.id&&dates.includes(c.date)).forEach(c=>out.push({date:c.date,period:c.period,ownerId:c.absentId,reason:c.reason})); dates.forEach(dt=>{ const cv=(nightData[dt]||{}).coverages||{}; ["am","pm","nextAm"].forEach(sl=>{ (cv[sl]||[]).forEach(id=>{ if(id===d.id) out.push({date:dt,period:sl,ownerId:null,reason:"evening"}); }); }); }); return out.sort((a,b)=>a.date.localeCompare(b.date)); };
-  const eveOf = d => dates.filter(dt=>((nightData[dt]||{}).doctors||[]).includes(d.id));
+  /* المناوبات المسائية = غير الثابتة فقط — المسائي الثابت جزء من الجدول الأساسي وليس مناوبة */
+  const eveOf = d => dates.filter(dt=>((nightData[dt]||{}).doctors||[]).includes(d.id) && !(d.nightDays||[]).includes(dayIdx(dt)));
   const lvOf = d => leaves.filter(l=>l.doctorId===d.id && l.start<=dates[dates.length-1] && l.end>=dates[0]);
 
   const reportCSS = `<style>
@@ -4359,7 +4413,7 @@ function makeReports({ doctors, leaves, nightData, coverages, fd, settings, date
     const coveredAway = coverages.filter(c=>c.absentId===d.id && dates.includes(c.date));
     const summary = `<div class="sgrid">
       ${tile(s.care,"الرعاية","#e3f5f2",C.primaryD)}
-      ${tile(s.evening,"المسائي","#ede9fe","#6d28d9")}
+      ${tile(s.eveningExtra,"المناوبات المسائية","#ede9fe","#6d28d9")}
       ${tile(s.covers,"التغطيات","#e6f6f4","#0b7e77")}
       ${tile(s.support,"الدعم","#eef2f7","#475569")}
       ${tile(lv.length,"إجازات","#fbf1df","#b45309")}
@@ -4401,10 +4455,10 @@ function makeReports({ doctors, leaves, nightData, coverages, fd, settings, date
     const docs = doctors.map(d=>{
       const sx=doctorSessions(d,dates,nightData,coverages,leaves); const ev=eveOf(d); const cv=covsOf(d); const lv=lvOf(d);
       const sched = DAYS.map((dn,di)=>`<tr><td class="s">${dn}</td><td>${SLOT_AR[(d.sched?.[di]?.am)||""]||"—"}</td><td>${SLOT_AR[(d.sched?.[di]?.pm)||""]||"—"}</td><td>${((d.sched?.[di]?.eve)||(d.nightDays||[]).includes(di))?"🌙 مسائي ثابت":"—"}</td></tr>`).join("");
-      const evTbl = ev.length?`<table><thead><tr><th style="width:200px">اليوم والتاريخ</th><th>النوع</th></tr></thead><tbody>${ev.map(dt=>{ const fixed=(d.nightDays||[]).includes(dayIdx(dt)); return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td>${fixed?"مسائي ثابت":"مسائي / تغطية"}</td></tr>`; }).join("")}</tbody></table>`:`<p>لا يوجد</p>`;
+      const evTbl = ev.length?`<table><thead><tr><th style="width:200px">اليوم والتاريخ</th><th>النوع</th></tr></thead><tbody>${ev.map(dt=>{ const fixed=(d.nightDays||[]).includes(dayIdx(dt)); return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td>مناوبة مسائية</td></tr>`; }).join("")}</tbody></table>`:`<p>لا يوجد</p>`;
       const cvTbl = cv.length?`<table><thead><tr><th style="width:200px">اليوم والتاريخ</th><th>تفاصيل التغطية</th></tr></thead><tbody>${cv.map(c=>`<tr><td style="font-weight:600">${dmyFull(c.date)}</td><td style="text-align:start">تم تغطية ${perFull(c.period)} لـ ${c.ownerId?("د."+(fd(c.ownerId)?.name||"—")):"طبيب المسائي"} بـ <b>د.${d.name}</b> بسبب ${coverReasonAr(c.ownerId,c.date,c.reason,leaves)}</td></tr>`).join("")}</tbody></table>`:`<p>لا يوجد</p>`;
       const lvTbl = lv.length?`<table><thead><tr><th>من</th><th>إلى</th></tr></thead><tbody>${lv.map(l=>`<tr><td>${dmy(l.start)}</td><td>${dmy(l.end)}</td></tr>`).join("")}</tbody></table>`:`<p>لا يوجد</p>`;
-      return `<div class="pdoc pb"><div class="dhead"><span class="dav">${sn(d.name).slice(0,2)}</span><div><div class="dnm">د.${d.name}</div><div class="dmt">${rankLabel(rankOf(d))} · رعاية ${sx.care} · مسائي ثابت ${sx.eveningFixed} · مسائي إضافي ${sx.eveningExtra} · تغطيات ${sx.covers}</div></div></div><h2>🏥 الجدول الأسبوعي الثابت</h2><table class="wsched"><thead><tr><th>اليوم</th><th>صباح</th><th>ظهر</th><th>مساء</th></tr></thead><tbody>${sched}</tbody></table><h2>🌙 الدوام المسائي (${ev.length})</h2>${evTbl}<h2>🔄 التغطيات (${cv.length})</h2>${cvTbl}<h2>🏖 الإجازات (${lv.length})</h2>${lvTbl}</div>`;
+      return `<div class="pdoc pb"><div class="dhead"><span class="dav">${sn(d.name).slice(0,2)}</span><div><div class="dnm">د.${d.name}</div><div class="dmt">${rankLabel(rankOf(d))} · رعاية ${sx.care} · مناوبات مسائية ${sx.eveningExtra} · تغطيات ${sx.covers}</div></div></div><h2>🏥 الجدول الأسبوعي الثابت</h2><table class="wsched"><thead><tr><th>اليوم</th><th>صباح</th><th>ظهر</th><th>مساء</th></tr></thead><tbody>${sched}</tbody></table><h2>🌙 الدوام المسائي (${ev.length})</h2>${evTbl}<h2>🔄 التغطيات (${cv.length})</h2>${cvTbl}<h2>🏖 الإجازات (${lv.length})</h2>${lvTbl}</div>`;
     }).join("");
     printDoc(`مراجعة جدول القسم الشامل — ${label}`, reportCSS+issueCSS+review+docs, false);
   };
@@ -4426,18 +4480,17 @@ function makeReports({ doctors, leaves, nightData, coverages, fd, settings, date
     }).sort((a,b)=>b.ev.length-a.ev.length);
     const totalShifts = perDoctorRows.reduce((a,r)=>a+r.ev.length,0);
     const summary = `<div class="sumbar">
-      <div class="sumtile"><b>${totalShifts}</b><span>إجمالي المناوبات</span></div>
-      <div class="sumtile"><b>${perDoctorRows.reduce((a,r)=>a+r.fixedN,0)}</b><span>ثابتة</span></div>
-      <div class="sumtile"><b>${perDoctorRows.reduce((a,r)=>a+r.extraN,0)}</b><span>إضافية</span></div>
-      <div class="sumtile"><b>${dates.filter(dt=>((nightData[dt]||{}).doctors||[]).length>0).length}</b><span>أيام فيها مناوبة</span></div>
+      <div class="sumtile"><b>${totalShifts}</b><span>المناوبات المسائية</span></div>
+      <div class="sumtile"><b>${perDoctorRows.filter(r=>r.ev.length).length}</b><span>طبيب مناوب</span></div>
+      <div class="sumtile"><b>${new Set(perDoctorRows.flatMap(r=>r.ev)).size}</b><span>أيام فيها مناوبة</span></div>
     </div>`;
-    const totalsTbl = shown.length>1 ? `<h2>📊 إجمالي المناوبات لكل طبيب (مرتّب تنازلياً)</h2><table><thead><tr><th style="text-align:start">الطبيب</th><th>ثابتة</th><th>إضافية</th><th>الإجمالي</th></tr></thead><tbody>${perDoctorRows.map(r=>`<tr><td style="text-align:start;font-weight:700">د.${r.d.name}</td><td>${r.fixedN}</td><td>${r.extraN}</td><td style="font-weight:800;color:${C.primaryD}">${r.ev.length}</td></tr>`).join("")}<tr class="totrow"><td style="text-align:start">الإجمالي</td><td>${perDoctorRows.reduce((a,r)=>a+r.fixedN,0)}</td><td>${perDoctorRows.reduce((a,r)=>a+r.extraN,0)}</td><td>${totalShifts}</td></tr></tbody></table>` : "";
+    const totalsTbl = shown.length>1 ? `<h2>📊 المناوبات المسائية لكل طبيب (بدون المسائي الثابت)</h2><table><thead><tr><th style="text-align:start">الطبيب</th><th>عدد المناوبات</th></tr></thead><tbody>${perDoctorRows.filter(r=>r.ev.length).map(r=>`<tr><td style="text-align:start;font-weight:700">د.${r.d.name}</td><td><b>${r.ev.length}</b></td></tr>`).join("")||`<tr><td colspan="2">لا مناوبات</td></tr>`}</tbody></table>` : "";
     let dayByDay;
     if(shown.length===1){
       const r = perDoctorRows[0];
-      dayByDay = r.ev.length ? `<table><thead><tr><th style="width:200px">اليوم والتاريخ</th><th>النوع</th></tr></thead><tbody>${r.ev.map(dt=>{ const fixed=(r.d.nightDays||[]).includes(dayIdx(dt)); return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td>${fixed?"🌙 مسائي ثابت":"🌙 مسائي إضافي"}</td></tr>`; }).join("")}</tbody></table>` : `<p>لا مناوبات مسائية خلال ${label}</p>`;
+      dayByDay = r.ev.length ? `<table><thead><tr><th style="width:200px">اليوم والتاريخ</th><th>النوع</th></tr></thead><tbody>${r.ev.map(dt=>{ const fixed=(r.d.nightDays||[]).includes(dayIdx(dt)); return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td>🌙 مناوبة مسائية</td></tr>`; }).join("")}</tbody></table>` : `<p>لا مناوبات مسائية خلال ${label}</p>`;
     } else {
-      const rows = dates.map(dt=>{ const docs=((nightData[dt]||{}).doctors||[]).map(id=>fd(id)).filter(Boolean); if(!docs.length) return null; const di=dayIdx(dt); return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td style="text-align:start">${docs.map(dr=>{ const fixed=(dr.nightDays||[]).includes(di); return `د.${dr.name}${fixed?" (ثابت)":" (إضافي)"}`; }).join("، ")}</td></tr>`; }).filter(Boolean).join("");
+      const rows = dates.map(dt=>{ const di=dayIdx(dt); const docs=((nightData[dt]||{}).doctors||[]).map(id=>fd(id)).filter(dr=>dr && !(dr.nightDays||[]).includes(di)); if(!docs.length) return null; return `<tr><td style="font-weight:600">${dmyFull(dt)}</td><td style="text-align:start">${docs.map(dr=>{ const fixed=(dr.nightDays||[]).includes(di); return `د.${dr.name}`; }).join("، ")}</td></tr>`; }).filter(Boolean).join("");
       dayByDay = rows ? `<table><thead><tr><th style="width:170px">اليوم والتاريخ</th><th>الأطباء المناوبون</th></tr></thead><tbody>${rows}</tbody></table>` : `<p>لا مناوبات مسائية خلال ${label}</p>`;
     }
     const title = shown.length===1 ? `تقرير المناوبات — د.${shown[0].name} (${label})` : `تقرير المناوبات — كامل القسم (${label})`;
@@ -4619,52 +4672,154 @@ function UsersPage({ users, setUsers, doctors, currentUser, showToast }) {
   </div>;
 }
 
-function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd }) {
-  const now = new Date(today);
-  const md = monthDays(now.getFullYear(), now.getMonth()).map(x=>x.date);
+/* ═══ صفحة الطبيب: جدوله الثابت ← جدوله الشهري ← المسائي ← إجازاته السنوية ← تغطياته لغيره ← غياباته ← طلباته ═══
+   البيانات من الجدول المعتمد فقط. طلب الإجازة يُحفظ منفصلاً (/app/requests) ويصل لرئيس القسم للموافقة */
+const REQ_TYPES = { annual:"إجازة سنوية", emergency:"إجازة اضطرارية", sick:"إجازة مرضية", permission:"استئذان", other:"أخرى" };
+const REQ_ST = { pending:["⏳ بانتظار رئيس القسم","var(--warnSoft)","#B7701B"], approved:["✓ تمت الموافقة","var(--okSoft)","#2F7D4F"], rejected:["✕ مرفوض","var(--dangerSoft)","#C23B3B"], cancelled:["أُلغي","var(--surface2)","#8E8A8B"] };
+function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd, leaveReqs, saveReq, showToast }) {
+  const now0 = new Date(today);
+  const [mo,setMo] = useState({ y:now0.getFullYear(), m:now0.getMonth() });
+  const [showForm,setShowForm] = useState(false);
+  const [rf,setRf] = useState({ type:"annual", start:"", end:"", period:"", note:"" });
+  const shiftMo = n => setMo(o=>{ const d=new Date(o.y,o.m+n,1); return { y:d.getFullYear(), m:d.getMonth() }; });
+  const days = monthDays(mo.y,mo.m);
+  const md = days.map(x=>x.date);
+  const mPre = `${mo.y}-${String(mo.m+1).padStart(2,"0")}`;
+  const yPre = String(mo.y);
+  const id = doctor.id;
   const s = doctorSessions(doctor, md, nightData, coverages, leaves);
-  const myLeaves = leaves.filter(l=>l.doctorId===doctor.id);
-  const evDates = Object.entries(nightData).filter(([dt,nd])=>(nd.doctors||[]).includes(doctor.id) && dt.slice(0,7)===`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`).map(([dt])=>dt).sort();
-  const myCovs = [];
-  coverages.filter(c=>c.coverDoctorId===doctor.id).forEach(c=>myCovs.push({ date:c.date, period:c.period, ownerId:c.absentId }));
-  Object.entries(nightData).forEach(([dt,nd])=>{ const cv=nd.coverages||{}; ["am","pm","nextAm"].forEach(sl=>{ (cv[sl]||[]).forEach(id=>{ if(id===doctor.id) myCovs.push({ date:dt, period:sl, ownerId:null }); }); }); });
-  myCovs.sort((a,b)=>a.date.localeCompare(b.date));
-  const perTxt = p => p==="am"?"عيادة الصباح":p==="pm"?"عيادة الظهر":p==="nextAm"?"عيادة صباح الغد":"العيادة المسائية";
-  const tiles = [["رعاية مباشرة",s.care,C.primary],["دعم",s.support,"#64748b"],["مسائي",s.evening,"var(--eve)"],["تغطيات",s.covers,"var(--primary-d)"],["إجمالي العمل",s.total,"var(--ink)"],["إجازات",myLeaves.length,C.warn]];
+  const perAr = p => p==="am"?"صباح":p==="pm"?"ظهر":p==="nextAm"?"صباح الغد":"مساء";
+  const lvOn = dt => leaves.find(l=>l.doctorId===id && l.start<=dt && dt<=l.end);
+  const fixedDay = di => (doctor.nightDays||[]).includes(di);
+
+  /* تغطياته لغيره + من غطّاه — من الجدول المعتمد */
+  const coversBy = dt => { const out=[]; coverages.filter(c=>c.date===dt && c.coverDoctorId===id).forEach(c=>out.push({ per:c.period, of:c.absentId })); const cv=(nightData[dt]||{}).coverages||{}; ["am","pm","nextAm"].forEach(sl=>(cv[sl]||[]).forEach(x=>{ if(x===id) out.push({ per:sl, of:null }); })); return out; };
+  const coveredFor = dt => coverages.filter(c=>c.date===dt && c.absentId===id).map(c=>({ per:c.period, by:c.coverDoctorId }));
+  const eveOn = dt => ((nightData[dt]||{}).doctors||[]).includes(id);
+
+  const myEves = md.filter(eveOn).map(dt=>({ dt, di:dayIdx(dt), fixed:fixedDay(dayIdx(dt)) }));
+  const myCovs = md.flatMap(dt=>coversBy(dt).map(c=>({ dt, ...c })));
+  const annual = leaves.filter(l=>l.doctorId===id && l.type==="annual" && !l.period && (l.start.startsWith(yPre)||l.end.startsWith(yPre))).sort((a,b)=>a.start.localeCompare(b.start));
+  const workDaysIn = l => { let n=0; const d=new Date(l.start), e=new Date(l.end); for(;d<=e;d.setDate(d.getDate()+1)){ const ds=d.toISOString().split("T")[0]; if(dayIdx(ds)>=0) n++; } return n; };
+  const absences = leaves.filter(l=>l.doctorId===id && !(l.type==="annual" && !l.period) && (l.start.startsWith(yPre)||l.end.startsWith(yPre))).sort((a,b)=>b.start.localeCompare(a.start));
+  const myReqs = (leaveReqs||[]).filter(r=>r.doctorId===id).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+
+  const submit = () => {
+    const isPerm = rf.type==="permission"; const end = isPerm ? rf.start : rf.end;
+    if(!rf.start || !end){ showToast("اختر التاريخ","warn"); return; }
+    if(end<rf.start){ showToast("تاريخ النهاية قبل البداية","warn"); return; }
+    if(isPerm && !rf.period){ showToast("اختر فترة الاستئذان","warn"); return; }
+    if(leaves.some(l=>l.doctorId===id && l.start<=end && rf.start<=l.end && (!l.period || !isPerm || l.period===rf.period))){ showToast("لديك إجازة مسجّلة في هذه الفترة","warn"); return; }
+    if(myReqs.some(r=>r.status==="pending" && r.start<=end && rf.start<=r.end)){ showToast("لديك طلب قائم لنفس الفترة","warn"); return; }
+    saveReq({ id:"r"+Date.now()+Math.floor(Math.random()*1000), doctorId:id, type:rf.type, start:rf.start, end, period:isPerm?rf.period:"", note:rf.note.trim(), status:"pending", createdAt:new Date().toISOString() });
+    setRf({ type:"annual", start:"", end:"", period:"", note:"" }); setShowForm(false); showToast("✓ أُرسل الطلب لرئيس القسم");
+  };
+
+  const H = (ic,t,sub,right) => <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
+    <span style={{ width:34, height:34, borderRadius:11, background:"var(--primarySoft)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0 }}>{ic}</span>
+    <div style={{ flex:1, minWidth:0 }}><div style={{ fontSize:14.5, fontWeight:800 }}>{t}</div>{sub && <div style={{ fontSize:11, color:C.muted }}>{sub}</div>}</div>{right}</div>;
+  const Row = ({cells,i}) => <div style={{ display:"flex", alignItems:"center", gap:10, padding:"8px 10px", borderRadius:10, background:i%2?"transparent":"var(--surface2)", fontSize:12.5 }}>{cells}</div>;
+  const Empty0 = ({t}) => <div style={{ fontSize:12.5, color:C.muted, padding:"6px 2px" }}>{t}</div>;
+  const chip = (t,bg,fg) => <div style={{ fontSize:10.5, fontWeight:700, background:bg, color:fg, borderRadius:6, padding:"2px 5px", lineHeight:1.45, wordBreak:"break-word" }}>{t}</div>;
+  const monthLbl = `${MONTHS[mo.m]} ${mo.y}`;
+  const nameS = x => (fd(x)?.name||"؟").split(" ")[0];
+
   return <div className="fade">
-    <div style={{ ...card(), padding:"18px 18px", marginBottom:14, display:"flex", alignItems:"center", gap:12 }}>
+    <style>{`.dp-cal{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}.dp-cell{min-height:86px;border:1.5px solid var(--line);border-radius:12px;padding:5px;display:flex;flex-direction:column;gap:3px;background:var(--surface);min-width:0}@media(max-width:560px){.dp-cell{min-height:70px;padding:4px}}`}</style>
+
+    {/* رأس الصفحة */}
+    <div style={{ ...card(), padding:"16px 18px", marginBottom:14, display:"flex", alignItems:"center", gap:12, flexWrap:"wrap" }}>
       <Avatar doc={doctor} size={48}/>
-      <div><div style={{ fontSize:17, fontWeight:800 }}>د.{doctor.name}</div><div style={{ fontSize:12, color:C.sub }}>{rankLabel(rankOf(doctor))} · هدف الرعاية {directTarget(doctor)} · {MONTHS[now.getMonth()]}</div></div>
+      <div style={{ flex:1, minWidth:160 }}><div style={{ fontSize:17, fontWeight:800 }}>د.{doctor.name}</div><div style={{ fontSize:12, color:C.sub }}>{rankLabel(rankOf(doctor))} · هدف الرعاية {directTarget(doctor)} أسبوعياً</div></div>
+      <button onClick={()=>setShowForm(v=>!v)} style={{ ...sBtn(C.primary), padding:"10px 16px" }}>＋ طلب إجازة</button>
     </div>
-    <div style={{ display:"flex", flexWrap:"wrap", gap:10, marginBottom:14 }}>
-      {tiles.map(([l,v,col])=><div key={l} style={{ ...card(), flex:"1 1 70px", padding:"14px 8px", textAlign:"center" }}><div style={{ fontSize:24, fontWeight:800, color:col }}>{v}</div><div style={{ fontSize:11, color:C.sub, marginTop:3 }}>{l}</div></div>)}
-    </div>
+
+    {/* طلب إجازة */}
+    {showForm && <div className="fade" style={{ ...card(), padding:16, marginBottom:14, border:`1.5px solid ${C.primary}` }}>
+      {H("📝","طلب إجازة جديد","يصل لرئيس القسم للموافقة، ثم يُدخل التغطيات")}
+      <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:10 }}>
+        {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setRf(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${rf.type===k?C.primary:C.line}`, background:rf.type===k?"var(--primarySoft)":"var(--surface)", color:rf.type===k?C.primary:C.text, borderRadius:999, padding:"7px 13px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
+      </div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))", gap:8 }}>
+        <div><label style={label}>{rf.type==="permission"?"التاريخ":"من"}</label><input type="date" value={rf.start} onChange={e=>setRf(f=>({ ...f, start:e.target.value, end:(!f.end||f.end<e.target.value)?e.target.value:f.end }))} style={sIn} /></div>
+        {rf.type!=="permission" ? <div><label style={label}>إلى</label><input type="date" value={rf.end} min={rf.start} onChange={e=>setRf(f=>({ ...f, end:e.target.value }))} style={sIn} /></div>
+          : <div><label style={label}>الفترة</label><select value={rf.period} onChange={e=>setRf(f=>({ ...f, period:e.target.value }))} style={sIn}><option value="">— اختر —</option><option value="am">☀️ الصباح</option><option value="pm">🌤 الظهر</option></select></div>}
+      </div>
+      <label style={label}>ملاحظة (اختياري)</label>
+      <textarea value={rf.note} onChange={e=>setRf(f=>({ ...f, note:e.target.value }))} placeholder="مثال: ظرف عائلي" style={{ ...sIn, minHeight:56, resize:"vertical" }} />
+      <div style={{ display:"flex", gap:8, marginTop:10 }}><button onClick={submit} style={{ ...sBtn(C.primary), flex:2 }}>إرسال الطلب</button><button onClick={()=>setShowForm(false)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
+    </div>}
+
+    {/* ١ الجدول الثابت */}
     <div style={{ ...card(), padding:16, marginBottom:14 }}>
-      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:10 }}>🏥 جدول العيادات</div>
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(5,1fr)", gap:5 }}>
-        {DAYS.map((dn,di)=>(<div key={di} style={{ textAlign:"center" }}>
-          <div style={{ fontSize:10.5, color:C.sub, fontWeight:700, marginBottom:4 }}>{dn}</div>
-          {["am","pm","eve"].map(p=>{ const sl=(doctor.sched?.[di]?.[p])||(p==="eve"&&(doctor.nightDays||[]).includes(di)?"clinic":""); const st=p==="eve"?{bg:sl?"#ECEAFE":"var(--surface2)",fg:"var(--eve)",t:"🌙 مسائي"}:slotStyle(sl); return <div key={p} style={{ background:st.bg, color:st.fg, fontSize:10.5, fontWeight:700, borderRadius:7, padding:"6px 2px", marginBottom:3, border:p==="eve"&&sl?"1px solid #C7BEFB":"none" }}>{sl?st.t:"—"}</div>; })}
+      {H("🏥","جدولي الثابت","الجدول الأسبوعي الأساسي")}
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(5,minmax(0,1fr))", gap:5 }}>
+        {DAYS.map((dn,di)=>(<div key={di} style={{ textAlign:"center", minWidth:0 }}>
+          <div style={{ fontSize:11, color:C.sub, fontWeight:800, marginBottom:4 }}>{dn}</div>
+          {["am","pm"].map(p=>{ const sl=getSlot(doctor,di,p); const st=slotStyle(sl); return <div key={p} style={{ fontSize:11, fontWeight:700, borderRadius:8, padding:"6px 2px", marginBottom:4, background:sl?st.bg:"var(--surface2)", color:sl?st.fg:C.muted }}>{p==="am"?"ص":"ظ"} · {SLOT_AR[sl]||"—"}</div>; })}
+          <div style={{ fontSize:11, fontWeight:700, borderRadius:8, padding:"6px 2px", background:fixedDay(di)?"var(--eveSoft)":"var(--surface2)", color:fixedDay(di)?"var(--eve)":C.muted }}>{fixedDay(di)?"🌙 مسائي ثابت":"م · —"}</div>
         </div>))}
       </div>
     </div>
+
+    {/* ٢ الجدول الشهري */}
     <div style={{ ...card(), padding:16, marginBottom:14 }}>
-      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:8 }}>🌙 الدوام المسائي ({evDates.length})</div>
-      {evDates.length? <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>{evDates.map(dt=><span key={dt} style={{ background:"var(--eveSoft)", color:"var(--eve)", fontSize:11.5, fontWeight:700, borderRadius:8, padding:"5px 10px" }}>{dmy(dt)}</span>)}</div> : <div style={{ fontSize:12, color:C.muted }}>—</div>}
+      {H("📅","جدولي الشهري",`${s.evening} مسائي · ${s.covers} تغطية · من الجدول المعتمد`, <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+        <button onClick={()=>shiftMo(-1)} style={{ ...sGhost, width:34, padding:"6px 0" }}>‹</button>
+        <b style={{ fontSize:13, minWidth:96, textAlign:"center" }}>{monthLbl}</b>
+        <button onClick={()=>shiftMo(1)} style={{ ...sGhost, width:34, padding:"6px 0" }}>›</button></div>)}
+      <div className="dp-cal" style={{ marginBottom:5 }}>{DAYS.map(d=><div key={d} style={{ textAlign:"center", fontSize:11, fontWeight:800, color:"#fff", background:C.primary, borderRadius:8, padding:"5px 0" }}>{d}</div>)}</div>
+      <div className="dp-cal">
+        {(()=>{ const cells=[]; const first=days[0]; if(first) for(let i=0;i<first.di;i++) cells.push(<div key={"e"+i} />);
+          days.forEach(({date,di})=>{ const lv=lvOn(date); const hol=holidayInfo(date); const isT=date===today; const items=[];
+            if(hol) items.push(chip("عطلة","var(--surface2)",C.muted));
+            else if(lv && !lv.period) items.push(chip(`🏖 ${LEAVE_AR[lv.type]||"إجازة"}`,"var(--warnSoft)","#8a5a12"));
+            else { if(lv && lv.period) items.push(chip(`⏱ استئذان ${perAr(lv.period)}`,"var(--warnSoft)","#8a5a12"));
+              ["am","pm"].forEach(p=>{ const sl=getSlot(doctor,di,p); if(sl && !(lv&&lv.period===p)) { const st=slotStyle(sl); items.push(chip(`${p==="am"?"ص":"ظ"} ${SLOT_AR[sl]}`,st.bg,st.fg)); } }); }
+            if(eveOn(date)) items.push(chip(fixedDay(di)?"🌙 مسائي ثابت":"🌙 مناوبة مسائية","var(--eveSoft)","var(--eve)"));
+            coversBy(date).forEach(c=>items.push(chip(`🔄 ${perAr(c.per)}${c.of?` · د.${nameS(c.of)}`:""}`,"var(--primarySoft)",C.primaryD)));
+            coveredFor(date).forEach(c=>items.push(chip(`↩ غطّاه د.${nameS(c.by)} (${perAr(c.per)})`,"var(--okSoft)","#1F5C38")));
+            cells.push(<div key={date} className="dp-cell" style={{ borderColor:isT?C.primary:undefined, background:lv&&!lv.period?"var(--warnSoft)":hol?"var(--surface2)":undefined }}>
+              <div style={{ fontSize:12, fontWeight:800, color:isT?C.primary:C.sub }}>{+date.slice(8)}</div>{items}</div>); });
+          return cells; })()}
+      </div>
     </div>
+
+    {/* ٣ المسائي */}
     <div style={{ ...card(), padding:16, marginBottom:14 }}>
-      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:8 }}>🔄 التغطيات المؤدّاة ({myCovs.length})</div>
-      {myCovs.length? myCovs.map((c,i)=>(<div key={i} style={{ display:"flex", gap:8, padding:"6px 0", borderBottom:`1px solid ${C.line2}`, fontSize:12.5 }}>
-        <span style={{ color:C.muted, minWidth:78 }}>{dmy(c.date)}</span>
-        <span style={{ flex:1 }}>{c.ownerId?`عيادة د.${fd(c.ownerId)?.name||""}`:"تغطية عيادة"} · {perTxt(c.period)}</span>
-      </div>)) : <div style={{ fontSize:12, color:C.muted }}>—</div>}
+      {H("🌙",`المسائي — ${monthLbl}`,`${myEves.filter(x=>!x.fixed).length} مناوبة · ${myEves.filter(x=>x.fixed).length} ثابت`)}
+      {myEves.length ? myEves.map((x,i)=><Row key={x.dt} i={i} cells={<><span style={{ minWidth:90, fontWeight:700 }}>{DAYS[x.di]} {dmy(x.dt)}</span><span style={{ flex:1 }}>{x.fixed?"مسائي ثابت (جدولي الأساسي)":"مناوبة مسائية"}</span>{!x.fixed && <span style={{ fontSize:11, fontWeight:800, color:"var(--eve)", background:"var(--eveSoft)", borderRadius:999, padding:"2px 9px" }}>مناوبة</span>}</>} />) : <Empty0 t="لا مسائي هذا الشهر" />}
     </div>
-    <div style={{ ...card(), padding:16 }}>
-      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:8 }}>🏖 الإجازات ({myLeaves.length})</div>
-      {myLeaves.length? myLeaves.map(l=>(<div key={l.id} style={{ display:"flex", gap:8, padding:"6px 0", borderBottom:`1px solid ${C.line2}`, fontSize:12.5 }}>
-        <span style={{ flex:1 }}>{dmy(l.start)} ← {dmy(l.end)}</span>
-      </div>)) : <div style={{ fontSize:12, color:C.muted }}>—</div>}
+
+    {/* ٤ الإجازات السنوية */}
+    <div style={{ ...card(), padding:16, marginBottom:14 }}>
+      {H("🏖",`إجازاتي السنوية — ${mo.y}`,`${annual.reduce((a,l)=>a+workDaysIn(l),0)} يوم عمل`)}
+      {annual.length ? annual.map((l,i)=><Row key={l.id} i={i} cells={<><span style={{ flex:1, fontWeight:700 }}>{dmy(l.start)} ← {dmy(l.end)}</span><span style={{ color:C.sub }}>{workDaysIn(l)} يوم</span>{l.end<today?<span style={{ fontSize:11, color:C.muted }}>منتهية</span>:l.start<=today?<span style={{ fontSize:11, fontWeight:800, color:C.ok }}>حالية</span>:<span style={{ fontSize:11, fontWeight:800, color:C.primary }}>قادمة</span>}</>} />) : <Empty0 t="لا إجازات سنوية مسجّلة" />}
     </div>
+
+    {/* ٥ تغطياتي لغيري */}
+    <div style={{ ...card(), padding:16, marginBottom:14 }}>
+      {H("🔄",`تغطياتي لزملائي — ${monthLbl}`,`${myCovs.length} تغطية`)}
+      {myCovs.length ? myCovs.map((c,i)=><Row key={i} i={i} cells={<><span style={{ minWidth:90, fontWeight:700 }}>{DAYS[dayIdx(c.dt)]} {dmy(c.dt)}</span><span style={{ flex:1 }}>{c.of?`عيادة د.${fd(c.of)?.name||"؟"}`:"تغطية المناوب المسائي"}</span><span style={{ color:C.sub }}>{perAr(c.per)}</span></>} />) : <Empty0 t="لا تغطيات هذا الشهر" />}
+    </div>
+
+    {/* ٦ غياباتي */}
+    <div style={{ ...card(), padding:16, marginBottom:14 }}>
+      {H("📋",`غياباتي — ${mo.y}`,"المرضية والاضطرارية والاستئذان ومن غطّاني")}
+      {absences.length ? absences.map((l,i)=>{ const who=coverages.filter(c=>c.absentId===id && c.date>=l.start && c.date<=l.end); return <Row key={l.id} i={i} cells={<>
+        <span style={{ minWidth:110, fontWeight:700 }}>{l.start===l.end?dmy(l.start):`${dmy(l.start)} ← ${dmy(l.end)}`}</span>
+        <span style={{ flex:1, minWidth:0 }}>{l.period?`استئذان ${perAr(l.period)}`:(LEAVE_AR[l.type]||"إجازة")}{who.length?<span style={{ color:C.muted }}> · غطّاني: {[...new Set(who.map(c=>"د."+(fd(c.coverDoctorId)?.name||"")))].join("، ")}</span>:null}</span></>} />; }) : <Empty0 t="لا غيابات مسجّلة" />}
+    </div>
+    {/* طلباتي */}
+    {myReqs.length>0 && <div style={{ ...card(), padding:16, marginBottom:14 }}>
+      {H("📄","طلباتي",`${myReqs.filter(r=>r.status==="pending").length} بانتظار الموافقة`)}
+      {myReqs.slice(0,6).map((r,i)=>{ const st=REQ_ST[r.status]||REQ_ST.pending; return <Row key={r.id} i={i} cells={<>
+        <span style={{ flex:1, minWidth:0 }}><b>{REQ_TYPES[r.type]||r.type}</b> · {r.start===r.end?dmy(r.start):`${dmy(r.start)} ← ${dmy(r.end)}`}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?<span style={{ color:C.muted }}> — {r.reason}</span>:null}</span>
+        <span style={{ fontSize:11, fontWeight:800, background:st[1], color:st[2], borderRadius:999, padding:"3px 10px", whiteSpace:"nowrap" }}>{st[0]}</span>
+        {r.status==="pending" && <button onClick={()=>saveReq({ ...r, status:"cancelled", decidedAt:new Date().toISOString() })} style={{ ...sGhost, padding:"4px 9px", fontSize:11.5 }}>إلغاء</button>}
+      </>} />; })}
+    </div>}
+
   </div>;
 }
 
@@ -4909,6 +5064,22 @@ function App() {
     }
     if(offFill) setOfficial(o=>o?{ ...o, coverages:(o.coverages||[]).filter(c=>c.reason!=="fill") }:o);
   },[cloudReady, coverages, official]);
+  /* ── طلبات الإجازات من صفحات الأطباء ── */
+  const [leaveReqs, setLeaveReqs] = useState(()=>S.get("v2_reqs")||[]);
+  useEffect(()=>S.set("v2_reqs",leaveReqs),[leaveReqs]);
+  const refreshReqs = async () => { try{ const l=await cloudReqAll(); setLeaveReqs(l); }catch(e){} };
+  useEffect(()=>{ if(!cloudReady) return; refreshReqs(); const tm=setInterval(refreshReqs,60000); return ()=>clearInterval(tm); },[cloudReady]);
+  const saveReq = async req => { setLeaveReqs(rs=>[...rs.filter(x=>x.id!==req.id),req]); try{ await cloudReqPut(req); }catch(e){ showToast("تعذّر الحفظ في السحابة — تحقق من الاتصال وأعد المحاولة","warn"); } };
+  const approveReq = (req, closed) => {
+    const clash = leaves.find(l=>l.doctorId===req.doctorId && l.start<=req.end && req.start<=l.end && (!l.period || !req.period || l.period===req.period));
+    if(clash){ showToast(`تتداخل مع إجازة مسجّلة (${dmy(clash.start)} ← ${dmy(clash.end)})`,"warn"); return null; }
+    const nid=uid();
+    setLeaves(ls=>[...ls,{ id:nid, doctorId:req.doctorId, type:req.type, start:req.start, end:req.end, clinicClosed:req.type==="permission"?false:!!closed, ...(req.period?{ period:req.period }:{}) }]);
+    saveReq({ ...req, status:"approved", leaveId:nid, decidedAt:new Date().toISOString(), decidedBy:(currentUser&&currentUser.username)||"" });
+    logAudit(`موافقة على طلب ${REQ_TYPES[req.type]||"إجازة"} د.${fd(req.doctorId)?.name||""} ${dmy(req.start)}←${dmy(req.end)}`);
+    return nid;
+  };
+  const rejectReq = (req, reason) => { saveReq({ ...req, status:"rejected", reason:reason||"", decidedAt:new Date().toISOString(), decidedBy:(currentUser&&currentUser.username)||"" }); logAudit(`رفض طلب ${REQ_TYPES[req.type]||"إجازة"} د.${fd(req.doctorId)?.name||""}`); showToast("رُفض الطلب — يظهر للطبيب في صفحته"); };
 
   const cloudSyncNow = async () => {
     setCloudSyncState("syncing"); showToast("جارٍ التحديث من السحابة…");
@@ -4961,7 +5132,8 @@ function App() {
   const subt = { dashboard:"نظرة عامة وتنبيهات", engine:"المحرك — حلول · مسائي · تغطيات", leaves:"تسجيل الإجازات وأثرها", doctors:"بيانات الأطباء وجداولهم", fill:"عيادات الإجازات السنوية · الأقل عبئاً · تصدير", stats:"ملخص · الأطباء · تقارير قابلة للطباعة", fairness:"ترتيب الأطباء حسب المساهمة", reports:"تقارير شهرية قابلة للطباعة", alerts:"تعارضات وحدود وإجازات", audit:"توثيق العمليات", settings:"الحدود والقواعد", users:"حسابات المستخدمين والصلاحيات" };
   const pageEl = <>
       {page==="dashboard" && <Dashboard doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} onGoto={setPage} settings={settings}
-        quickLeave={close=><LeavesPage quick onClose={close} onApprove={approve} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />} />}
+        leaveReqs={leaveReqs} onApproveReq={canApprove?approveReq:null} onRejectReq={rejectReq}
+        quickLeave={(close,qid)=><LeavesPage quick initialQuickId={qid} onClose={close} onApprove={approve} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />} />}
       {page==="engine" && <EnginePage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setNight={setNight} setCoverages={setCoverages} showToast={showToast} logAudit={logAudit} settings={settings} holidays={holidays} onApprove={approve} />}
       {page==="leaves" && <LeavesPage doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />}
       {page==="fill" && <FillPage doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} fillPlan={fillPlan} setFillPlan={setFillPlan} showToast={showToast} logAudit={logAudit} settings={settings} />}
@@ -5000,7 +5172,7 @@ function App() {
           <button className="icobtn" onClick={logout} title="تسجيل الخروج"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
         </div>
       </header>
-      <div className="content" style={{ maxWidth:880, margin:"0 auto" }}>{ myDoc ? <DoctorPortal doctor={myDoc} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} /> : <Empty icon="⚠️" title="لا يوجد طبيب مرتبط بحسابك" hint="تواصل مع رئيس القسم" /> }</div>
+      <div className="content" style={{ maxWidth:880, margin:"0 auto" }}>{ myDoc ? <DoctorPortal doctor={myDoc} doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} leaveReqs={leaveReqs} saveReq={saveReq} showToast={showToast} /> : <Empty icon="⚠️" title="لا يوجد طبيب مرتبط بحسابك" hint="تواصل مع رئيس القسم" /> }</div>
       <Toast toast={toast} />
     </div>
   ); }
