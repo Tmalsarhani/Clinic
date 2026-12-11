@@ -4754,6 +4754,7 @@ function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd
   const now0 = new Date(today);
   const [mo,setMo] = useState({ y:now0.getFullYear(), m:now0.getMonth() });
   const [showForm,setShowForm] = useState(false);
+  const [tab,setTab] = useState("sched"); // sched = جدولي · sum = ملخّصي
   const [rf,setRf] = useState({ type:"annual", start:"", end:"", period:"", note:"" });
   const shiftMo = n => setMo(o=>{ const d=new Date(o.y,o.m+n,1); return { y:d.getFullYear(), m:d.getMonth() }; });
   const days = monthDays(mo.y,mo.m);
@@ -4783,7 +4784,7 @@ function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd
   const allLeaves = leaves.filter(l=>l.doctorId===id && (l.start.startsWith(yPre)||l.end.startsWith(yPre))).sort((a,b)=>a.start.localeCompare(b.start));
   const annualDays = annual.reduce((a,l)=>a+workDaysIn(l),0);
   const otherDays = allLeaves.filter(l=>!l.period && l.type!=="annual").reduce((a,l)=>a+workDaysIn(l),0);
-  const lvType = l => l.period ? [`استئذان ${l.period==="am"?"صباح":"ظهر"}`,"var(--surface2)","var(--text)"] : l.type==="annual" ? [LEAVE_AR.annual,"var(--primarySoft)",C.primaryD] : l.type==="sick" ? [LEAVE_AR.sick,"var(--dangerSoft)","#C23B3B"] : l.type==="emergency" ? ["إجازة اضطرارية","var(--warnSoft)","#8a5a12"] : [LEAVE_AR[l.type]||"إجازة","var(--surface2)","var(--text)"];
+  const lvType = l => l.period ? [`استئذان ${l.period==="am"?"صباح":"ظهر"}`,"var(--surface2)","var(--text)"] : l.type==="annual" ? [LEAVE_AR.annual,"var(--primarySoft)",C.primaryD] : l.type==="sick" ? [LEAVE_AR.sick,"var(--dangerSoft)","var(--dpBad)"] : l.type==="emergency" ? ["إجازة اضطرارية","var(--warnSoft)","var(--dpLv)"] : [LEAVE_AR[l.type]||"إجازة","var(--surface2)","var(--text)"];
   const absences = leaves.filter(l=>l.doctorId===id && !(l.type==="annual" && !l.period) && (l.start.startsWith(yPre)||l.end.startsWith(yPre))).sort((a,b)=>b.start.localeCompare(a.start));
   const myReqs = (leaveReqs||[]).filter(r=>r.doctorId===id).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
 
@@ -4798,123 +4799,231 @@ function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd
     setRf({ type:"annual", start:"", end:"", period:"", note:"" }); setShowForm(false); showToast("✓ أُرسل الطلب لرئيس القسم");
   };
 
-  const H = (ic,t,sub,right) => <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
-    <span style={{ width:34, height:34, borderRadius:11, background:"var(--primarySoft)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0 }}>{ic}</span>
-    <div style={{ flex:1, minWidth:0 }}><div style={{ fontSize:15, fontWeight:800, color:C.text }}>{t}</div>{sub && <div style={{ fontSize:12, color:C.sub, fontWeight:600 }}>{sub}</div>}</div>{right}</div>;
-  const Row = ({cells,i}) => <div style={{ display:"flex", alignItems:"center", gap:10, padding:"9px 10px", borderRadius:10, background:i%2?"transparent":"var(--surface2)", fontSize:13.5, color:C.text, marginBottom:2 }}>{cells}</div>;
-  const Empty0 = ({t}) => <div style={{ fontSize:13, color:C.sub, padding:"8px 2px" }}>{t}</div>;
-  const chip = (t,bg,fg) => <div style={{ fontSize:11.5, fontWeight:800, background:bg, color:fg, borderRadius:6, padding:"2px 5px", lineHeight:1.45, wordBreak:"break-word" }}>{t}</div>;
+  /* ═══ أدوات العرض ═══ */
   const monthLbl = `${MONTHS[mo.m]} ${mo.y}`;
   const nameS = x => (fd(x)?.name||"؟").split(" ")[0];
-  const MonthNav = <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-    <button onClick={()=>shiftMo(-1)} style={{ ...sGhost, width:34, padding:"6px 0" }}>‹</button>
-    <b style={{ fontSize:13.5, minWidth:96, textAlign:"center" }}>{monthLbl}</b>
-    <button onClick={()=>shiftMo(1)} style={{ ...sGhost, width:34, padding:"6px 0" }}>›</button></div>;
+  const fullN = x => "د."+(fd(x)?.name||"؟");
+  const hijri = (()=>{ try{ return new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura",{ day:"numeric", month:"long", year:"numeric" }).format(new Date(today)); }catch(e){ return ""; } })();
+  const pendN = myReqs.filter(r=>r.status==="pending").length;
+  const TONE = { eve:["var(--eveSoft)","var(--eve)"], ok:["var(--okSoft)","var(--dpOk)"], bad:["var(--dangerSoft)","var(--dpBad)"], cov:["var(--primarySoft)",C.primaryD], lv:["var(--warnSoft)","var(--dpLv)"], dim:["var(--surface2)","var(--sub)"] };
 
-  return <div className="fade">
-    <style>{`.dp-cal{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}.dp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px;align-items:start}.dp-cell{min-height:86px;border:1.5px solid var(--line);border-radius:12px;padding:5px;display:flex;flex-direction:column;gap:3px;background:var(--surface);min-width:0}@media(max-width:560px){.dp-cell{min-height:70px;padding:4px}}`}</style>
+  /* محتوى يوم واحد (يُستخدم في التقويم وفي «القادم») */
+  const dayItems = (date,di) => { const out=[]; const lv=lvOn(date); const hol=holidayInfo(date); const eve=eveOn(date);
+    if(hol){ out.push({ t:"عطلة رسمية", tone:"dim" }); return out; }
+    if(lv && !lv.period){ out.push({ t:`🏖 ${lvType(lv)[0]}`, tone:"lv", leave:true }); return out; }
+    if(lv && lv.period) out.push({ t:`⏱ استئذان ${perAr(lv.period)}`, tone:"lv" });
+    ["am","pm"].forEach(p=>{ const sl=getSlot(doctor,di,p); if(!sl || (lv&&lv.period===p)) return; const pl=p==="am"?"ص":"ظ"; const by=coveredByIds(date,p);
+      if(isClinic(sl) && (by.length || eve)) { out.push(by.length ? { t:`${pl} ${SLOT_AR[sl]}`, sub:`يغطيها ${by.map(fullN).join("، ")}`, subS:`← د.${by.map(nameS).join("، د.")}`, tone:"ok" } : { t:`${pl} ${SLOT_AR[sl]}`, sub:"لم تُحدَّد التغطية", tone:"bad" }); return; }
+      if(eve) return;
+      out.push({ t:`${pl} ${SLOT_AR[sl]}`, slot:sl }); });
+    if(eve) out.push({ t:fixedDay(di)?"🌙 مسائي ثابت":"🌙 مناوبة مسائية", tone:"eve", key:true });
+    coversBy(date).forEach(c=>out.push({ t:`🔄 تغطية ${perAr(c.per)}`, sub:c.of?`عيادة ${fullN(c.of)}`:"", subS:c.of?`د.${nameS(c.of)}`:"", tone:"cov", key:true }));
+    return out; };
+  const Chip = ({it}) => { const [bg,fg] = it.slot ? [slotStyle(it.slot).bg, slotStyle(it.slot).fg] : TONE[it.tone]||TONE.dim;
+    return <div className="dp-chip" style={{ background:bg, color:fg }}><span>{it.t}</span>{it.sub && <span className="dp-chip-s"><span className="fl">{it.sub}</span><span className="sh">{it.subS||it.sub}</span></span>}</div>; };
 
-    {/* رأس الصفحة */}
-    <div style={{ ...card(), padding:"16px 18px", marginBottom:14, display:"flex", alignItems:"center", gap:12, flexWrap:"wrap" }}>
-      <Avatar doc={doctor} size={48}/>
-      <div style={{ flex:1, minWidth:160 }}><div style={{ fontSize:17, fontWeight:800 }}>د.{doctor.name}</div><div style={{ fontSize:12, color:C.sub }}>{rankLabel(rankOf(doctor))} · هدف الرعاية {directTarget(doctor)} أسبوعياً</div></div>
-      <button onClick={()=>setShowForm(v=>!v)} style={{ ...sBtn(C.primary), padding:"10px 16px" }}>＋ طلب إجازة</button>
+  /* القادم: أقرب الأحداث المهمة خلال ٤٥ يوماً */
+  const upcoming = (()=>{ const out=[]; const d=new Date(today); for(let i=0;i<60 && out.length<4;i++){ const ds=localISO(d); const di=dayIdx(ds);
+      if(di>=0){ const lv=lvOn(ds); if(lv && !lv.period){ if(ds===lv.start || ds===today) out.push({ ds, di, ic:"🏖", t:lvType(lv)[0], sub:lv.start===lv.end?"يوم واحد":`حتى ${dmy(lv.end)} · ${workDaysIn(lv)} يوم`, tone:"lv" }); }
+        else { if(eveOn(ds)){ const cov=["am","pm"].filter(p=>isClinic(getSlot(doctor,di,p))).map(p=>{ const by=coveredByIds(ds,p); return `${p==="am"?"ص":"ظ"}: ${by.length?by.map(fullN).join("، "):"بلا تغطية"}`; }); out.push({ ds, di, ic:"🌙", t:fixedDay(di)?"مسائي ثابت":"مناوبة مسائية", sub:cov.length?`عيادتك — ${cov.join(" · ")}`:"", tone:"eve" }); }
+          coversBy(ds).forEach(c=>out.length<4 && out.push({ ds, di, ic:"🔄", t:`تغطية ${perAr(c.per)}`, sub:c.of?`عيادة ${fullN(c.of)}`:"", tone:"cov" }));
+          if(lv && lv.period) out.push({ ds, di, ic:"⏱", t:`استئذان ${perAr(lv.period)}`, sub:"", tone:"lv" }); } }
+      d.setDate(d.getDate()+1); } return out.slice(0,4); })();
+  const relDay = ds => { const n=Math.round((new Date(ds)-new Date(today))/864e5); return n===0?"اليوم":n===1?"غداً":n===2?"بعد غد":`بعد ${n} يوم`; };
+
+  const Sec = ({ic,t,sub,right}) => <div className="dp-sec"><span className="dp-sec-ic">{ic}</span><div style={{ flex:1, minWidth:0 }}><div className="dp-sec-t">{t}</div>{sub && <div className="dp-sec-s">{sub}</div>}</div>{right}</div>;
+  const DateTag = ({ds}) => <div className="dp-dt"><b>{+ds.slice(8)}</b><span>{DAYS[dayIdx(ds)]||WDAY[new Date(ds).getDay()]}</span></div>;
+  const Line = ({ds,children,end}) => <div className="dp-line">{ds && <DateTag ds={ds}/>}<div style={{ flex:1, minWidth:0 }}>{children}</div>{end}</div>;
+  const Pill = ({t,bg,fg}) => <span className="dp-pill" style={{ background:bg, color:fg }}>{t}</span>;
+  const Empty0 = ({ic,t}) => <div className="dp-empty"><span>{ic}</span>{t}</div>;
+  const MonthNav = <div className="dp-mnav">
+    <button onClick={()=>shiftMo(-1)} aria-label="الشهر السابق">›</button>
+    <b>{monthLbl}</b>
+    <button onClick={()=>shiftMo(1)} aria-label="الشهر التالي">‹</button></div>;
+
+  return <div className="fade dp">
+    <style>{`
+.dp{--dpR:20px;--dpOk:#1F6B43;--dpBad:#B42318;--dpLv:#8a5a12}
+html[data-theme="dark"] .dp{--dpOk:#7BE0A9;--dpBad:#FCA5A5;--dpLv:#F2C77E}
+html[data-theme="dark"] .dp-hero{background:color-mix(in srgb,var(--primary) 26%,var(--surface));border:1.5px solid var(--line)}
+.dp-chip-s .sh{display:none}
+.dp-card{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--dpR);padding:16px;margin-bottom:14px}
+.dp-hero{position:relative;overflow:hidden;background:var(--primary);color:#fff;border-radius:24px;padding:20px 20px 16px;margin-bottom:14px}
+.dp-hero:before,.dp-hero:after{content:"";position:absolute;border-radius:50%;background:rgba(255,255,255,.07);pointer-events:none}
+.dp-hero:before{width:260px;height:260px;inset-inline-end:-80px;top:-120px}.dp-hero:after{width:180px;height:180px;inset-inline-start:-60px;bottom:-110px}
+.dp-hero-top{position:relative;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.dp-av{width:58px;height:58px;border-radius:18px;background:rgba(255,255,255,.16);border:1.5px solid rgba(255,255,255,.35);display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:800;flex-shrink:0}
+.dp-hero h2{margin:0;font-size:20px;font-weight:800;letter-spacing:-.2px}
+.dp-hero-m{font-size:12.5px;opacity:.85;margin-top:3px;font-weight:600}
+.dp-req{position:relative;background:#fff;color:var(--primary);border:none;border-radius:14px;padding:11px 16px;font-size:14px;font-weight:800;font-family:inherit;cursor:pointer;white-space:nowrap}
+.dp-stats{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:16px}
+.dp-stat{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);border-radius:15px;padding:10px 12px;min-width:0}
+.dp-stat b{display:block;font-size:24px;font-weight:800;line-height:1.1}
+.dp-stat span{display:block;font-size:11.5px;opacity:.88;font-weight:700;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dp-sec{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}.dp-sec>div:nth-child(2){min-width:190px}
+.dp-sec-ic{width:36px;height:36px;border-radius:12px;background:var(--primarySoft);display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
+.dp-sec-t{font-size:15.5px;font-weight:800;color:var(--text)}.dp-sec-s{font-size:12px;color:var(--sub);font-weight:600;margin-top:1px}
+.dp-up{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.dp-upc{display:flex;gap:11px;align-items:flex-start;border-radius:16px;padding:12px;background:var(--surface2);border:1px solid var(--line);border-inline-start:4px solid var(--c);min-width:0}
+.dp-upc .w{font-size:11.5px;font-weight:800;color:var(--c)}
+.dp-upc .t{font-size:14px;font-weight:800;color:var(--text);margin-top:1px}
+.dp-upc .s{font-size:12px;color:var(--sub);font-weight:600;margin-top:2px;line-height:1.5}
+.dp-fx{display:grid;grid-template-columns:44px repeat(5,minmax(0,1fr));gap:6px;align-items:stretch}
+.dp-fx .h{font-size:12px;font-weight:800;color:var(--sub);text-align:center;padding-bottom:2px}
+.dp-fx .r{font-size:12px;font-weight:800;color:var(--sub);display:flex;align-items:center;justify-content:center;border-radius:10px;background:var(--surface2)}
+.dp-fx .c{font-size:12.5px;font-weight:800;border-radius:10px;padding:9px 2px;text-align:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dp-tabs{position:sticky;top:8px;z-index:5;display:flex;gap:4px;padding:4px;border-radius:16px;background:var(--surface2);border:1.5px solid var(--line);margin-bottom:14px;box-shadow:0 4px 14px rgba(0,0,0,.06)}
+.dp-tabs button{flex:1;border:none;background:transparent;border-radius:12px;padding:11px 8px;font-size:15px;font-weight:800;color:var(--sub);font-family:inherit;cursor:pointer}
+.dp-tabs button.on{background:var(--surface);color:var(--primary);box-shadow:0 1px 4px rgba(0,0,0,.1)}
+.dp-tb{margin-inline-start:6px;background:var(--err);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px}
+.dp-stat{cursor:pointer}
+.dp-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:20px 2px 12px}
+.dp-bar-t{font-size:17px;font-weight:800;color:var(--text)}
+.dp-mnav{display:flex;align-items:center;gap:4px;background:var(--surface);border:1.5px solid var(--line);border-radius:14px;padding:3px}
+.dp-mnav button{width:34px;height:32px;border:none;background:transparent;border-radius:10px;font-size:18px;font-weight:800;color:var(--primary);cursor:pointer;font-family:inherit}
+.dp-mnav button:hover{background:var(--surface2)}
+.dp-mnav b{font-size:13.5px;min-width:92px;text-align:center;color:var(--text)}
+.dp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px;align-items:start}
+.dp-grid .dp-card{margin-bottom:0}
+.dp-line{display:flex;align-items:center;gap:11px;padding:8px 4px;border-top:1px solid var(--line2);font-size:13.5px;color:var(--text)}
+.dp-line:first-of-type{border-top:none}
+.dp-dt{width:44px;flex-shrink:0;text-align:center;border-radius:12px;background:var(--surface2);padding:5px 0;line-height:1.15}
+.dp-dt b{display:block;font-size:16px;font-weight:800;color:var(--text)}.dp-dt span{display:block;font-size:10px;color:var(--sub);font-weight:700}
+.dp-pill{font-size:11.5px;font-weight:800;border-radius:999px;padding:3px 10px;white-space:nowrap}
+.dp-empty{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub);font-weight:600;padding:12px 4px}.dp-empty span{font-size:18px;opacity:.7}
+.dp-wk{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.dp-wk-h{text-align:center;font-size:12px;font-weight:800;color:var(--primary);padding:4px 0 6px;border-bottom:2px solid var(--primary);margin-bottom:4px}
+.dp-cell{min-height:92px;border:1.5px solid var(--line);border-radius:14px;padding:6px;display:flex;flex-direction:column;gap:3px;background:var(--surface);min-width:0}
+.dp-cell.lv{background:var(--warnSoft);border-color:transparent}.dp-cell.hol{background:var(--surface2);border-style:dashed}
+.dp-cell.key{border-color:color-mix(in srgb,var(--eve) 45%,var(--line))}
+.dp-cell.today{border-color:var(--primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--primary) 18%,transparent)}
+.dp-num{font-size:12.5px;font-weight:800;color:var(--text);width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+.dp-cell.today .dp-num{background:var(--primary);color:#fff}
+.dp-chip{font-size:11.5px;font-weight:800;border-radius:8px;padding:3px 6px;line-height:1.4;word-break:break-word}
+.dp-chip-s{display:block;font-size:10.5px;font-weight:700;opacity:.9}
+.dp-leg{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;font-size:11.5px;color:var(--sub);font-weight:700}
+.dp-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;vertical-align:-1px}
+@media(max-width:640px){.dp-chip-s .fl{display:none}.dp-chip-s .sh{display:inline}.dp-up{grid-template-columns:1fr}.dp-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.dp-cell{min-height:74px;padding:4px}.dp-chip{font-size:10.5px;padding:2px 4px}.dp-fx{grid-template-columns:30px repeat(5,minmax(0,1fr));gap:4px}.dp-fx .c{font-size:11px}.dp-hero h2{font-size:18px}}
+`}</style>
+
+    {/* ═ الرأس ═ */}
+    <div className="dp-hero">
+      <div className="dp-hero-top">
+        <div className="dp-av">{sn(doctor.name).slice(0,2)}</div>
+        <div style={{ flex:1, minWidth:170 }}>
+          <h2>د.{doctor.name}</h2>
+          <div className="dp-hero-m">{rankLabel(rankOf(doctor))} · {dmyFull(today)}{hijri?` · ${hijri}`:""}</div>
+        </div>
+        <button className="dp-req" onClick={()=>setShowForm(v=>!v)}>{showForm?"✕ إغلاق":"＋ طلب إجازة"}</button>
+      </div>
+      <div className="dp-stats">
+        <div className="dp-stat" onClick={()=>setTab("sum")}><b>{myEves.length}</b><span>🌙 مسائي · {MONTHS[mo.m]}</span></div>
+        <div className="dp-stat" onClick={()=>setTab("sum")}><b>{myCovs.length}</b><span>🔄 تغطيات · {MONTHS[mo.m]}</span></div>
+        <div className="dp-stat" onClick={()=>setTab("sum")}><b>{annualDays}</b><span>🏖 أيام سنوية · {mo.y}</span></div>
+        <div className="dp-stat" onClick={()=>setTab("sum")}><b>{pendN}</b><span>⏳ طلبات معلّقة</span></div>
+      </div>
     </div>
 
-    {/* طلب إجازة */}
-    {showForm && <div className="fade" style={{ ...card(), padding:16, marginBottom:14, border:`1.5px solid ${C.primary}` }}>
-      {H("📝","طلب إجازة جديد","يصل لرئيس القسم للموافقة، ثم يُدخل التغطيات")}
-      <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:10 }}>
-        {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setRf(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${rf.type===k?C.primary:C.line}`, background:rf.type===k?"var(--primarySoft)":"var(--surface)", color:rf.type===k?C.primary:C.text, borderRadius:999, padding:"7px 13px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
+    {/* ═ نموذج طلب إجازة ═ */}
+    {showForm && <div className="fade dp-card" style={{ borderColor:"var(--primary)" }}>
+      <Sec ic="📝" t="طلب إجازة جديد" sub="يصل لرئيس القسم للموافقة، ثم تُحدَّد التغطيات" />
+      <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:12 }}>
+        {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setRf(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${rf.type===k?C.primary:C.line}`, background:rf.type===k?"var(--primarySoft)":"var(--surface)", color:rf.type===k?C.primary:C.text, borderRadius:999, padding:"8px 14px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
       </div>
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))", gap:8 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))", gap:10 }}>
         <div><label style={label}>{rf.type==="permission"?"التاريخ":"من"}</label><input type="date" value={rf.start} onChange={e=>setRf(f=>({ ...f, start:e.target.value, end:(!f.end||f.end<e.target.value)?e.target.value:f.end }))} style={sIn} /></div>
         {rf.type!=="permission" ? <div><label style={label}>إلى</label><input type="date" value={rf.end} min={rf.start} onChange={e=>setRf(f=>({ ...f, end:e.target.value }))} style={sIn} /></div>
           : <div><label style={label}>الفترة</label><select value={rf.period} onChange={e=>setRf(f=>({ ...f, period:e.target.value }))} style={sIn}><option value="">— اختر —</option><option value="am">☀️ الصباح</option><option value="pm">🌤 الظهر</option></select></div>}
       </div>
-      <label style={label}>ملاحظة (اختياري)</label>
+      <label style={{ ...label, marginTop:10 }}>ملاحظة (اختياري)</label>
       <textarea value={rf.note} onChange={e=>setRf(f=>({ ...f, note:e.target.value }))} placeholder="مثال: ظرف عائلي" style={{ ...sIn, minHeight:56, resize:"vertical" }} />
-      <div style={{ display:"flex", gap:8, marginTop:10 }}><button onClick={submit} style={{ ...sBtn(C.primary), flex:2 }}>إرسال الطلب</button><button onClick={()=>setShowForm(false)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
+      <div style={{ display:"flex", gap:8, marginTop:12 }}><button onClick={submit} style={{ ...sBtn(C.primary), flex:2 }}>إرسال الطلب</button><button onClick={()=>setShowForm(false)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
     </div>}
 
-    {/* ١ الجدول الثابت */}
-    <div style={{ ...card(), padding:16, marginBottom:14 }}>
-      {H("🏥","جدولي الثابت","الجدول الأسبوعي الأساسي")}
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(5,minmax(0,1fr))", gap:5 }}>
-        {DAYS.map((dn,di)=>(<div key={di} style={{ textAlign:"center", minWidth:0 }}>
-          <div style={{ fontSize:11, color:C.sub, fontWeight:800, marginBottom:4 }}>{dn}</div>
-          {["am","pm"].map(p=>{ const sl=getSlot(doctor,di,p); const st=slotStyle(sl); return <div key={p} style={{ fontSize:11, fontWeight:700, borderRadius:8, padding:"6px 2px", marginBottom:4, background:sl?st.bg:"var(--surface2)", color:sl?st.fg:C.muted }}>{p==="am"?"ص":"ظ"} · {SLOT_AR[sl]||"—"}</div>; })}
-          <div style={{ fontSize:11, fontWeight:700, borderRadius:8, padding:"6px 2px", background:fixedDay(di)?"var(--eveSoft)":"var(--surface2)", color:fixedDay(di)?"var(--eve)":C.muted }}>{fixedDay(di)?"🌙 مسائي ثابت":"م · —"}</div>
-        </div>))}
-      </div>
+    {/* ═ قسمان: جدولي · ملخّصي ═ */}
+    <div className="dp-tabs">
+      <button className={tab==="sched"?"on":""} onClick={()=>setTab("sched")}>📅 جدولي</button>
+      <button className={tab==="sum"?"on":""} onClick={()=>setTab("sum")}>📋 ملخّصي{pendN>0 && <span className="dp-tb">{pendN}</span>}</button>
     </div>
 
-    {/* ٢ ملخصات — بوكسات متجاورة */}
-    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, margin:"2px 2px 10px" }}>
-      <div style={{ fontSize:15, fontWeight:800, color:C.text }}>ملخّص {monthLbl}</div>{MonthNav}
-    </div>
-    <div className="dp-grid">
-      {/* المسائي */}
-      <div style={{ ...card(), padding:14 }}>
-        {H("🌙","المسائي",`${myEves.filter(x=>!x.fixed).length} مناوبة · ${myEves.filter(x=>x.fixed).length} ثابت`)}
-        {myEves.length ? myEves.map((x,i)=><Row key={x.dt} i={i} cells={<><span style={{ minWidth:92, fontWeight:800 }}>{DAYS[x.di]} {dmy(x.dt)}</span><span style={{ flex:1 }}>{x.fixed?"مسائي ثابت":"مناوبة مسائية"}</span></>} />) : <Empty0 t="لا مسائي هذا الشهر" />}
-      </div>
-
-      {/* الإجازات والغيابات — كل الأنواع (سنوية، اضطرارية، مرضية، استئذان) */}
-      <div style={{ ...card(), padding:14 }}>
-        {H("🏖",`إجازاتي — ${mo.y}`,`سنوية ${annualDays} يوم · أخرى ${otherDays} يوم`)}
-        {allLeaves.length ? allLeaves.map((l,i)=>{ const who=[...new Set(coverages.filter(c=>c.absentId===id && c.date>=l.start && c.date<=l.end).map(c=>"د."+(fd(c.coverDoctorId)?.name||"؟")))]; const tp=lvType(l); return <Row key={l.id} i={i} cells={<div style={{ flex:1, minWidth:0 }}>
-          <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" }}>
-            <span style={{ fontSize:11.5, fontWeight:800, background:tp[1], color:tp[2], borderRadius:999, padding:"2px 9px", whiteSpace:"nowrap" }}>{tp[0]}</span>
-            <span style={{ fontWeight:800 }}>{l.start===l.end?dmy(l.start):`${dmy(l.start)} ← ${dmy(l.end)}`}</span>
-            {!l.period && <span style={{ color:C.sub }}>{workDaysIn(l)} يوم</span>}
-            <span style={{ marginInlineStart:"auto", fontSize:11.5, fontWeight:800, color:l.end<today?C.muted:l.start<=today?C.ok:C.primary }}>{l.end<today?"منتهية":l.start<=today?"حالية":"قادمة"}</span>
-          </div>
-          {who.length>0 && <div style={{ fontSize:12, color:C.sub, marginTop:3 }}>غطّاني: {who.join("، ")}</div>}
-        </div>} />; }) : <Empty0 t="لا إجازات أو غيابات مسجّلة" />}
-      </div>
-
-      {/* تغطياتي لزملائي */}
-      <div style={{ ...card(), padding:14 }}>
-        {H("🔄","تغطياتي لزملائي",`${myCovs.length} تغطية`)}
-        {myCovs.length ? myCovs.map((c,i)=><Row key={i} i={i} cells={<><span style={{ minWidth:92, fontWeight:800 }}>{DAYS[dayIdx(c.dt)]} {dmy(c.dt)}</span><span style={{ flex:1, minWidth:0 }}>{c.of?`عيادة د.${fd(c.of)?.name||"؟"}`:"تغطية المسائي"}</span><span style={{ color:C.sub, fontWeight:700 }}>{perAr(c.per)}</span></>} />) : <Empty0 t="لا تغطيات هذا الشهر" />}
-      </div>
-
-      {/* طلباتي */}
-      <div style={{ ...card(), padding:14 }}>
-        {H("📄","طلباتي",`${myReqs.filter(r=>r.status==="pending").length} بانتظار الموافقة`)}
-        {myReqs.length ? myReqs.slice(0,6).map((r,i)=>{ const st=REQ_ST[r.status]||REQ_ST.pending; return <Row key={r.id} i={i} cells={<>
-          <span style={{ flex:1, minWidth:0 }}><b>{REQ_TYPES[r.type]||r.type}</b> · {r.start===r.end?dmy(r.start):`${dmy(r.start)} ← ${dmy(r.end)}`}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?<span style={{ color:C.sub }}> — {r.reason}</span>:null}</span>
-          <span style={{ fontSize:11.5, fontWeight:800, background:st[1], color:st[2], borderRadius:999, padding:"3px 10px", whiteSpace:"nowrap" }}>{st[0]}</span>
-          {r.status==="pending" && <button onClick={()=>saveReq({ ...r, status:"cancelled", decidedAt:new Date().toISOString() })} style={{ ...sGhost, padding:"4px 9px", fontSize:12 }}>إلغاء</button>}
-        </>} />; }) : <Empty0 t="لا طلبات" />}
-      </div>
+    {tab==="sched" ? <div className="fade" key="s">
+    {/* ═ القادم ═ */}
+    <div className="dp-card">
+      <Sec ic="📌" t="القادم" sub="أقرب مناوباتك وتغطياتك وإجازاتك" />
+      {upcoming.length ? <div className="dp-up">{upcoming.map((u,i)=>{ const c=TONE[u.tone][1]; return <div key={i} className="dp-upc" style={{ "--c":c }}>
+          <DateTag ds={u.ds}/>
+          <div style={{ minWidth:0 }}><div className="w">{relDay(u.ds)}</div><div className="t">{u.ic} {u.t}</div>{u.sub && <div className="s">{u.sub}</div>}</div>
+        </div>; })}</div> : <Empty0 ic="✨" t="لا مناوبات أو تغطيات قادمة" />}
     </div>
 
-    {/* ٣ الجدول الشهري */}
-    <div style={{ ...card(), padding:16, marginBottom:14 }}>
-      {H("📅","جدولي الشهري",`${s.evening} مسائي · ${s.covers} تغطية · من الجدول المعتمد`, MonthNav)}
-      <div className="dp-cal" style={{ marginBottom:5 }}>{DAYS.map(d=><div key={d} style={{ textAlign:"center", fontSize:11.5, fontWeight:800, color:"#fff", background:C.primary, borderRadius:8, padding:"5px 0" }}>{d}</div>)}</div>
-      <div className="dp-cal">
+    {/* ═ الجدول الشهري ═ */}
+    <div className="dp-card">
+      <Sec ic="📅" t="جدولي الشهري" sub={`${s.evening} مسائي · ${s.covers} تغطية · من الجدول المعتمد`} right={MonthNav} />
+      <div className="dp-wk">{DAYS.map(d=><div key={d} className="dp-wk-h">{d}</div>)}</div>
+      <div className="dp-wk">
         {(()=>{ const cells=[]; const first=days[0]; if(first) for(let i=0;i<first.di;i++) cells.push(<div key={"e"+i} />);
-          days.forEach(({date,di})=>{ const lv=lvOn(date); const hol=holidayInfo(date); const isT=date===today; const items=[]; const eve=eveOn(date);
-            if(hol) items.push(chip("عطلة","var(--surface2)",C.sub));
-            else if(lv && !lv.period) items.push(chip(`🏖 ${LEAVE_AR[lv.type]||"إجازة"}`,"var(--warnSoft)","#8a5a12"));
-            else { if(lv && lv.period) items.push(chip(`⏱ استئذان ${perAr(lv.period)}`,"var(--warnSoft)","#8a5a12"));
-              ["am","pm"].forEach(p=>{ const sl=getSlot(doctor,di,p); if(!sl || (lv&&lv.period===p)) return; const pl=p==="am"?"ص":"ظ";
-                const by=coveredByIds(date,p);
-                if(isClinic(sl) && (by.length || eve)) { /* عيادته مغطّاة (مسائي/غياب/راحة) — تظهر باسم المغطّي كاملاً */
-                  items.push(chip(by.length?`${pl} ${SLOT_AR[sl]} ← يغطيها ${by.map(x=>"د."+(fd(x)?.name||"؟")).join("، ")}`:`${pl} ${SLOT_AR[sl]} ← لم تُحدَّد التغطية`, by.length?"var(--okSoft)":"var(--dangerSoft)", by.length?"#1F5C38":"#C23B3B")); return; }
-                if(eve) return; /* يوم المسائي: لا فترات نهارية أخرى */
-                const st=slotStyle(sl); items.push(chip(`${pl} ${SLOT_AR[sl]}`,st.bg,st.fg)); }); }
-            if(eve) items.push(chip(fixedDay(di)?"🌙 مسائي ثابت":"🌙 مناوبة مسائية","var(--eveSoft)","var(--eve)"));
-            coversBy(date).forEach(c=>items.push(chip(`🔄 ${perAr(c.per)}${c.of?` · د.${nameS(c.of)}`:""}`,"var(--primarySoft)",C.primaryD)));
-            cells.push(<div key={date} className="dp-cell" style={{ borderColor:isT?C.primary:undefined, background:lv&&!lv.period?"var(--warnSoft)":hol?"var(--surface2)":undefined }}>
-              <div style={{ fontSize:12.5, fontWeight:800, color:isT?C.primary:C.text }}>{+date.slice(8)}</div>{items}</div>); });
+          days.forEach(({date,di})=>{ const its=dayItems(date,di); const lv=lvOn(date); const cls=["dp-cell", date===today&&"today", lv&&!lv.period&&"lv", holidayInfo(date)&&"hol", its.some(x=>x.key)&&"key"].filter(Boolean).join(" ");
+            cells.push(<div key={date} className={cls}><div className="dp-num">{+date.slice(8)}</div>{its.map((it,k)=><Chip key={k} it={it}/>)}</div>); });
           return cells; })()}
       </div>
+      <div className="dp-leg">
+        <span><i style={{ background:"var(--eve)" }}/>مسائي</span>
+        <span><i style={{ background:"var(--dpOk)" }}/>عيادتك مغطّاة</span>
+        <span><i style={{ background:C.primaryD }}/>تغطيتك لزميل</span>
+        <span><i style={{ background:"var(--dpLv)" }}/>إجازة / استئذان</span>
+        <span><i style={{ background:"var(--dpBad)" }}/>بلا تغطية</span>
+      </div>
+    </div>
+    {/* ═ جدولي الثابت ═ */}
+    <div className="dp-card">
+      <Sec ic="🏥" t="جدولي الثابت" sub="الجدول الأسبوعي الأساسي" />
+      <div className="dp-fx">
+        <div />{DAYS.map(d=><div key={d} className="h">{d}</div>)}
+        {[["am","ص"],["pm","ظ"],["eve","م"]].map(([p,pl])=><React.Fragment key={p}>
+          <div className="r">{pl}</div>
+          {DAYS.map((_,di)=>{ if(p==="eve"){ const f=fixedDay(di); return <div key={di} className="c" style={{ background:f?"var(--eveSoft)":"var(--surface2)", color:f?"var(--eve)":"var(--muted)" }}>{f?"🌙 ثابت":"—"}</div>; }
+            const sl=getSlot(doctor,di,p); const st=slotStyle(sl); return <div key={di} className="c" style={{ background:sl?st.bg:"var(--surface2)", color:sl?st.fg:"var(--muted)" }}>{SLOT_AR[sl]||"—"}</div>; })}
+        </React.Fragment>)}
+      </div>
     </div>
 
+    </div> : <div className="fade" key="m">
+    {/* ═ ملخّص الشهر ═ */}
+    <div className="dp-bar" style={{ marginTop:0 }}><div className="dp-bar-t">ملخّص {monthLbl}</div>{MonthNav}</div>
+    <div className="dp-grid">
+      <div className="dp-card">
+        <Sec ic="🌙" t="المسائي" sub={`${myEves.filter(x=>!x.fixed).length} مناوبة · ${myEves.filter(x=>x.fixed).length} ثابت`} />
+        {myEves.length ? myEves.map(x=>{ const cov=["am","pm"].filter(p=>isClinic(getSlot(doctor,x.di,p))).map(p=>{ const by=coveredByIds(x.dt,p); return `${p==="am"?"ص":"ظ"}: ${by.length?by.map(fullN).join("، "):"—"}`; });
+          return <Line key={x.dt} ds={x.dt} end={<Pill t={x.fixed?"ثابت":"مناوبة"} bg="var(--eveSoft)" fg="var(--eve)" />}><div style={{ fontWeight:800 }}>{x.fixed?"مسائي ثابت":"مناوبة مسائية"}</div>{cov.length>0 && <div style={{ fontSize:12, color:C.sub, fontWeight:600 }}>تغطية عيادتك — {cov.join(" · ")}</div>}</Line>; })
+          : <Empty0 ic="🌙" t="لا مسائي هذا الشهر" />}
+      </div>
+
+      <div className="dp-card">
+        <Sec ic="🏖" t={`إجازاتي — ${mo.y}`} sub={`سنوية ${annualDays} يوم · أخرى ${otherDays} يوم`} />
+        {allLeaves.length ? allLeaves.map(l=>{ const who=[...new Set(coverages.filter(c=>c.absentId===id && c.date>=l.start && c.date<=l.end).map(c=>fullN(c.coverDoctorId)))]; const tp=lvType(l);
+          const st = l.end<today?["منتهية","var(--surface2)","var(--sub)"]:l.start<=today?["حالية","var(--okSoft)","var(--dpOk)"]:["قادمة","var(--primarySoft)",C.primaryD];
+          return <Line key={l.id} ds={l.start} end={<Pill t={st[0]} bg={st[1]} fg={st[2]} />}>
+            <div style={{ display:"flex", alignItems:"center", gap:6, flexWrap:"wrap" }}><Pill t={tp[0]} bg={tp[1]} fg={tp[2]} />{!l.period && <span style={{ fontSize:12.5, color:C.sub, fontWeight:700 }}>{l.start===l.end?"يوم واحد":`حتى ${dmy(l.end)} · ${workDaysIn(l)} يوم`}</span>}</div>
+            {who.length>0 && <div style={{ fontSize:12, color:C.sub, fontWeight:600, marginTop:3 }}>غطّاني: {who.join("، ")}</div>}
+          </Line>; }) : <Empty0 ic="🏖" t="لا إجازات أو غيابات مسجّلة" />}
+      </div>
+
+      <div className="dp-card">
+        <Sec ic="🔄" t="تغطياتي لزملائي" sub={`${myCovs.length} تغطية`} />
+        {myCovs.length ? myCovs.map((c,i)=><Line key={i} ds={c.dt} end={<Pill t={perAr(c.per)} bg="var(--primarySoft)" fg={C.primaryD} />}><div style={{ fontWeight:800 }}>{c.of?`عيادة ${fullN(c.of)}`:"تغطية المسائي"}</div></Line>)
+          : <Empty0 ic="🔄" t="لا تغطيات هذا الشهر" />}
+      </div>
+
+      <div className="dp-card">
+        <Sec ic="📄" t="طلباتي" sub={pendN?`${pendN} بانتظار الموافقة`:"لا طلبات معلّقة"} />
+        {myReqs.length ? myReqs.slice(0,6).map(r=>{ const st=REQ_ST[r.status]||REQ_ST.pending; return <Line key={r.id} ds={r.start} end={<div style={{ display:"flex", gap:6, alignItems:"center" }}><Pill t={st[0]} bg={st[1]} fg={st[2]} />{r.status==="pending" && <button onClick={()=>saveReq({ ...r, status:"cancelled", decidedAt:new Date().toISOString() })} style={{ ...sGhost, padding:"4px 10px", fontSize:12 }}>إلغاء</button>}</div>}>
+          <div style={{ fontWeight:800 }}>{REQ_TYPES[r.type]||r.type}</div>
+          <div style={{ fontSize:12, color:C.sub, fontWeight:600 }}>{r.start===r.end?dmy(r.start):`${dmy(r.start)} ← ${dmy(r.end)}`}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?` — ${r.reason}`:""}</div>
+        </Line>; }) : <Empty0 ic="📄" t="لم ترسل أي طلب بعد" />}
+      </div>
+    </div>
+
+    </div>}
   </div>;
 }
 
