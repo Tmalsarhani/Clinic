@@ -1406,7 +1406,7 @@ function Ring({ pct }){ const r=54, circ=2*Math.PI*r; const [off,setOff]=useStat
 function Dashboard({ doctors, leaves, nightData, coverages, today, fd, onGoto, settings, quickLeave, leaveReqs, onOpenReqs }) {
   const now = new Date();
   const [qOpen, setQOpen] = useState(false);
-  const pendingReqs = (leaveReqs||[]).filter(r=>r.status==="pending" && fd(r.doctorId)).sort((a,b)=>a.start.localeCompare(b.start));
+  const pendingReqs = (leaveReqs||[]).filter(r=>r.status==="pending" && !r.deleted && fd(r.doctorId)).sort((a,b)=>a.start.localeCompare(b.start));
   const restRule = settings?.restRule!==false;
   const ana = useMemo(()=>analyzeMonth(now.getFullYear(), now.getMonth(), doctors, leaves, nightData, coverages, restRule), [doctors,leaves,nightData,coverages,restRule]);
   const capEve = +(settings?.capEvening ?? CAP_EVENING) || CAP_EVENING, capLv = +(settings?.capLeaveDay ?? CAP_LEAVE_DAY) || CAP_LEAVE_DAY;
@@ -3110,12 +3110,12 @@ function EnginePage({ doctors, leaves, nightData, coverages, today, fd, setNight
 
 // ════════════════════════════════ LEAVES ════════════════════════════════
 /* ═══ الطلبات المتلقاة (داخل صفحة الإجازات) — موافقة · تعديل · رفض ═══ */
-function LeaveRequestsPanel({ reqs, nightData, fd, onApproveReq, onRejectReq, onEditReq, onApproved }) {
+function LeaveRequestsPanel({ reqs, leaves, nightData, fd, onApproveReq, onRejectReq, onEditReq, onApproved, onEditLeave, onDeleteLeave }) {
   const [rejId, setRejId] = useState(null); const [rejWhy, setRejWhy] = useState("");
   const [edId, setEdId] = useState(null); const [ed, setEd] = useState(null);
   const [closedMap, setClosedMap] = useState({});
-  const [showOld, setShowOld] = useState(false);
-  const all = (reqs||[]).filter(r=>fd(r.doctorId));
+  const [showOld, setShowOld] = useState(true);
+  const all = (reqs||[]).filter(r=>fd(r.doctorId) && !r.deleted);
   const pending = all.filter(r=>r.status==="pending").sort((a,b)=>a.start.localeCompare(b.start));
   const decided = all.filter(r=>r.status!=="pending").sort((a,b)=>String(b.decidedAt||b.createdAt).localeCompare(String(a.decidedAt||a.createdAt))).slice(0,30);
   const perAr = p => p==="am"?"الصباح":p==="pm"?"الظهر":"";
@@ -3123,7 +3123,29 @@ function LeaveRequestsPanel({ reqs, nightData, fd, onApproveReq, onRejectReq, on
   const startEdit = r => { setRejId(null); setEdId(r.id); setEd({ type:r.type, start:r.start, end:r.end, period:r.period||"", note:r.note||"" }); };
   const saveEdit = r => { const isP=ed.type==="permission"; const end=isP?ed.start:ed.end;
     if(!ed.start||!end){ alert("اختر التاريخ"); return; } if(end<ed.start){ alert("تاريخ النهاية قبل البداية"); return; } if(isP&&!ed.period){ alert("اختر فترة الاستئذان"); return; }
-    onEditReq({ ...r, type:ed.type, start:ed.start, end, period:isP?ed.period:"", note:ed.note.trim(), editedAt:new Date().toISOString() }); setEdId(null); };
+    const upd = { ...r, type:ed.type, start:ed.start, end, period:isP?ed.period:"", note:ed.note.trim(), editedAt:new Date().toISOString() };
+    /* طلب معتمد وإجازته قائمة → تُعدَّل الإجازة نفسها أيضاً (بنفس منطق تعديل الإجازات: يُعيد المسائي/التغطيات للأيام التي خرجت منها) */
+    const lv = linkedLeave(r);
+    if(r.status==="approved" && lv){ const nid=onEditLeave(lv,{ type:upd.type, start:upd.start, end:upd.end, period:upd.period, clinicClosed:lv.clinicClosed!==false }); if(!nid) return; upd.leaveId=nid; }
+    onEditReq(upd); setEdId(null); };
+  const linkedLeave = r => (leaves||[]).find(l=>(r.leaveId!=null && l.id===r.leaveId)) || (leaves||[]).find(l=>l.doctorId===r.doctorId && l.start<=r.end && r.start<=l.end);
+  const nowISO = () => new Date().toISOString();
+  const cancelApproved = r => { const lv=linkedLeave(r); if(!confirm(`إلغاء ${REQ_TYPES[r.type]||"الإجازة"} د.${fd(r.doctorId)?.name||""}؟${lv?"\nستُحذف الإجازة من الجدول وتُعاد المناوبات والتغطيات حيث أمكن.":""}`)) return;
+    if(lv) onDeleteLeave(lv.id); onEditReq({ ...r, status:"cancelled", cancelledByHead:true, decidedAt:nowISO() }); };
+  const deleteReq = r => { const lv = r.status==="approved" ? linkedLeave(r) : null; if(!confirm(`حذف الطلب نهائياً من القوائم؟${lv?"\nوستُحذف إجازته المسجّلة أيضاً.":""}`)) return;
+    if(lv) onDeleteLeave(lv.id); onEditReq({ ...r, deleted:true, deletedAt:nowISO() }); };
+  const editForm = r => <div style={{ marginTop:12, padding:12, borderRadius:12, background:"var(--surface2)" }}>
+              <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:10 }}>
+                {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setEd(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${ed.type===k?C.primary:C.line}`, background:ed.type===k?"var(--primarySoft)":"var(--surface)", color:ed.type===k?C.primary:C.text, borderRadius:999, padding:"6px 12px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
+              </div>
+              <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))", gap:8 }}>
+                <div><label style={label}>{ed.type==="permission"?"التاريخ":"من"}</label><input type="date" value={ed.start} onChange={e=>setEd(f=>({ ...f, start:e.target.value, end:(!f.end||f.end<e.target.value)?e.target.value:f.end }))} style={sIn} /></div>
+                {ed.type!=="permission" ? <div><label style={label}>إلى</label><input type="date" value={ed.end} min={ed.start} onChange={e=>setEd(f=>({ ...f, end:e.target.value }))} style={sIn} /></div>
+                  : <div><label style={label}>الفترة</label><select value={ed.period} onChange={e=>setEd(f=>({ ...f, period:e.target.value }))} style={sIn}><option value="">— اختر —</option><option value="am">☀️ الصباح</option><option value="pm">🌤 الظهر</option></select></div>}
+              </div>
+              <label style={label}>ملاحظة</label><input value={ed.note} onChange={e=>setEd(f=>({ ...f, note:e.target.value }))} style={sIn} />
+              <div style={{ display:"flex", gap:8, marginTop:10 }}><button onClick={()=>saveEdit(r)} style={{ ...sBtn(C.primary), flex:2 }}>حفظ التعديل</button><button onClick={()=>setEdId(null)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
+            </div>
   const Av = ({d}) => <span style={{ width:38, height:38, borderRadius:"50%", background:d.color||C.primary, color:"#fff", fontSize:14, fontWeight:800, display:"inline-flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>{sn(d.name).slice(0,2)}</span>;
 
   return <div className="fade">
@@ -3147,18 +3169,7 @@ function LeaveRequestsPanel({ reqs, nightData, fd, onApproveReq, onRejectReq, on
           </div>
           {r.type!=="permission" && edId!==r.id && <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13, color:C.sub, cursor:"pointer", marginTop:10 }}><input type="checkbox" checked={closed} onChange={e=>setClosedMap(m=>({ ...m, [r.id]:e.target.checked }))} /> العيادة مغلقة خلال الإجازة (لا تحتاج تغطية)</label>}
 
-          {edId===r.id ? <div style={{ marginTop:12, padding:12, borderRadius:12, background:"var(--surface2)" }}>
-              <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:10 }}>
-                {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setEd(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${ed.type===k?C.primary:C.line}`, background:ed.type===k?"var(--primarySoft)":"var(--surface)", color:ed.type===k?C.primary:C.text, borderRadius:999, padding:"6px 12px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
-              </div>
-              <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))", gap:8 }}>
-                <div><label style={label}>{ed.type==="permission"?"التاريخ":"من"}</label><input type="date" value={ed.start} onChange={e=>setEd(f=>({ ...f, start:e.target.value, end:(!f.end||f.end<e.target.value)?e.target.value:f.end }))} style={sIn} /></div>
-                {ed.type!=="permission" ? <div><label style={label}>إلى</label><input type="date" value={ed.end} min={ed.start} onChange={e=>setEd(f=>({ ...f, end:e.target.value }))} style={sIn} /></div>
-                  : <div><label style={label}>الفترة</label><select value={ed.period} onChange={e=>setEd(f=>({ ...f, period:e.target.value }))} style={sIn}><option value="">— اختر —</option><option value="am">☀️ الصباح</option><option value="pm">🌤 الظهر</option></select></div>}
-              </div>
-              <label style={label}>ملاحظة</label><input value={ed.note} onChange={e=>setEd(f=>({ ...f, note:e.target.value }))} style={sIn} />
-              <div style={{ display:"flex", gap:8, marginTop:10 }}><button onClick={()=>saveEdit(r)} style={{ ...sBtn(C.primary), flex:2 }}>حفظ التعديل</button><button onClick={()=>setEdId(null)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
-            </div>
+          {edId===r.id ? editForm(r)
           : rejId===r.id ? <div style={{ display:"flex", gap:8, marginTop:12, flexWrap:"wrap" }}>
               <input value={rejWhy} onChange={e=>setRejWhy(e.target.value)} placeholder="سبب الرفض (يظهر للطبيب)" style={{ ...sIn, flex:"2 1 200px" }} />
               <button onClick={()=>{ onRejectReq(r,rejWhy.trim()); setRejId(null); setRejWhy(""); }} style={{ ...sBtn(C.err), flex:"1 1 100px" }}>تأكيد الرفض</button>
@@ -3172,9 +3183,18 @@ function LeaveRequestsPanel({ reqs, nightData, fd, onApproveReq, onRejectReq, on
     {decided.length>0 && <div style={{ ...card(), padding:14 }}>
       <div onClick={()=>setShowOld(v=>!v)} style={{ display:"flex", alignItems:"center", cursor:"pointer", fontSize:14, fontWeight:800 }}>
         <span style={{ flex:1 }}>🗂 الطلبات السابقة ({decided.length})</span><span style={{ color:C.sub }}>{showOld?"▲":"▼"}</span></div>
-      {showOld && <div style={{ marginTop:10 }}>{decided.map((r,i)=>{ const st=REQ_ST[r.status]||REQ_ST.pending; return <div key={r.id} style={{ display:"flex", alignItems:"center", gap:10, padding:"9px 10px", borderRadius:10, background:i%2?"transparent":"var(--surface2)", fontSize:13 }}>
-        <span style={{ flex:1, minWidth:0 }}><b>د.{fd(r.doctorId)?.name}</b> · {REQ_TYPES[r.type]||r.type} · {span(r)}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?<span style={{ color:C.sub }}> — {r.reason}</span>:null}</span>
-        <span style={{ fontSize:11.5, fontWeight:800, background:st[1], color:st[2], borderRadius:999, padding:"3px 10px", whiteSpace:"nowrap" }}>{st[0]}</span></div>; })}</div>}
+      {showOld && <div style={{ marginTop:10 }}>{decided.map((r,i)=>{ const rsx=reqStatus(r,leaves); const st=REQ_ST[rsx]||REQ_ST.pending; return <div key={r.id} style={{ padding:"10px 10px", borderRadius:12, background:i%2?"transparent":"var(--surface2)", fontSize:13.5 }}>
+        <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}>
+          <span style={{ flex:"1 1 220px", minWidth:0 }}><b>د.{fd(r.doctorId)?.name}</b> · {REQ_TYPES[r.type]||r.type} · {span(r)}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?<span style={{ color:C.sub }}> — {r.reason}</span>:null}{r.cancelledByHead?<span style={{ color:C.sub }}> — ألغاها رئيس القسم</span>:null}</span>
+          <span style={{ fontSize:11.5, fontWeight:800, background:st[1], color:st[2], borderRadius:999, padding:"3px 10px", whiteSpace:"nowrap" }}>{st[0]}</span>
+          {edId!==r.id && <div style={{ display:"flex", gap:6 }}>
+            <button onClick={()=>startEdit(r)} title="تعديل" style={{ ...sGhost, padding:"5px 10px", fontSize:12.5 }}>✎ تعديل</button>
+            {rsx==="approved" && <button onClick={()=>cancelApproved(r)} title="إلغاء الإجازة" style={{ ...sGhost, padding:"5px 10px", fontSize:12.5, color:C.warn }}>↩ إلغاء</button>}
+            <button onClick={()=>deleteReq(r)} title="حذف الطلب" style={{ ...sGhost, padding:"5px 10px", fontSize:12.5, color:C.err }}>🗑 حذف</button>
+          </div>}
+        </div>
+        {edId===r.id && editForm(r)}
+      </div>; })}</div>}
     </div>}
   </div>;
 }
@@ -3247,11 +3267,15 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
      مع إبقاء البدلاء الذين اختيروا لعياداته في الأيام التي ما زالت ضمن الإجازة */
   const saveEdit = () => {
     const e=edL; const l=leaves.find(x=>x.id===e.id); if(!l) { setEdL(null); return; }
-    if(!e.start||!e.end||e.end<e.start){ showToast("التواريخ غير صحيحة","warn"); return; }
-    if(e.type==="permission" && !e.period){ showToast("اختر فترة الاستئذان","warn"); return; }
+    if(applyLeaveEdit(l,e)) { setEdL(null); showToast("✓ عُدّلت الإجازة — راجع البدلاء للأيام الجديدة إن وُجدت"); }
+  };
+  /* يُستخدم من تعديل الإجازة ومن تعديل طلب معتمد — يُرجع معرّف الإجازة الجديدة أو null */
+  const applyLeaveEdit = (l, e) => {
+    if(!e.start||!e.end||e.end<e.start){ showToast("التواريخ غير صحيحة","warn"); return null; }
+    if(e.type==="permission" && !e.period){ showToast("اختر فترة الاستئذان","warn"); return null; }
     const per = e.type==="permission" ? e.period : "";
     const clash = leaves.find(x=>x.id!==l.id && x.doctorId===l.doctorId && x.start<=e.end && e.start<=x.end && (!x.period || !per || x.period===per));
-    if(clash){ showToast(`تتداخل مع إجازة أخرى (${dmy(clash.start)} ← ${dmy(clash.end)})`,"warn"); return; }
+    if(clash){ showToast(`تتداخل مع إجازة أخرى (${dmy(clash.start)} ← ${dmy(clash.end)})`,"warn"); return null; }
     const closedNow = e.type==="permission" ? false : !!e.clinicClosed;
     const keepCovs = closedNow ? [] : coverages.filter(c=>c.absentId===l.doctorId && c.reason==="leave" && c.date>=e.start && c.date<=e.end && (!per || c.period===per));
     del(l.id);
@@ -3260,7 +3284,7 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
     if(keepCovs.length) setCoverages(cs=>[...cs, ...keepCovs.filter(k=>!cs.some(c=>c.date===k.date&&c.period===k.period&&c.absentId===k.absentId)).map(k=>({ ...k, id:uid() }))]);
     if(quick && quickId===l.id) setQuickId(nl.id);
     logAudit&&logAudit(`تعديل إجازة د.${fd(l.doctorId)?.name||""}: ${dmy(l.start)}←${dmy(l.end)} ⇦ ${dmy(e.start)}←${dmy(e.end)}`);
-    setEdL(null); showToast("✓ عُدّلت الإجازة — راجع البدلاء للأيام الجديدة إن وُجدت");
+    return nl.id;
   };
   const autoCoverLeave = l => { const d=fd(l.doctorId); if(!d) return; const [ly]=l.start.split("-"); const yd=[]; for(let m=0;m<12;m++) yd.push(...monthDays(+ly,m).map(x=>x.date)); const load=id=>{ const s=doctorSessions(doctors.find(x=>x.id===id),yd,nightData,coverages,leaves); return s.covers; }; const AUTO_OVERRIDE_SLOTS=["admin","audit","virtual"]; const adds=[]; const used={}; const runningLoad={}; const s=new Date(l.start),e=new Date(l.end); for(let dt=new Date(s);dt<=e;dt.setDate(dt.getDate()+1)){ const wi=dt.getDay(); if(wi>4) continue; const ds=`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,"0")}-${String(dt.getDate()).padStart(2,"0")}`; ["am","pm"].forEach(p=>{ if(l.period && l.period!==p) return; if(!isClinic(getSlot(d,wi,p))) return; if(coverages.some(c=>c.date===ds&&c.period===p&&c.absentId===d.id)) return; const av=getAvailable(doctors,[d.id],wi,ds,p,leaves,nightData,{},coverages,true).filter(a=>a.status!=="leave"&&(a.status==="free"||AUTO_OVERRIDE_SLOTS.includes(getSlot(a.doc,wi,p)))).map(a=>({a,L:load(a.doc.id)+(runningLoad[a.doc.id]||0)})).sort((x,y)=>x.L-y.L); const key=ds+"|"+p; const taken=used[key]||[]; const pick=av.find(x=>!taken.includes(x.a.doc.id)); if(pick){ adds.push({id:uid(),absentId:d.id,date:ds,period:p,coverDoctorId:pick.a.doc.id,reason:"leave"}); (used[key]=used[key]||[]).push(pick.a.doc.id); runningLoad[pick.a.doc.id]=(runningLoad[pick.a.doc.id]||0)+1; } }); } if(!adds.length){ showToast("لا عيادات مكشوفة أو لا متاح","warn"); return; } setCoverages(cs=>[...cs,...adds]); showToast(`تمت تغطية ${adds.length} عيادة بالأنسب`); };
   const sorted = leaves.slice().sort((a,b)=>b.start.localeCompare(a.start));
@@ -3436,7 +3460,7 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
     </div>;
   }
 
-  const pendN = (leaveReqs||[]).filter(r=>r.status==="pending" && fd(r.doctorId)).length;
+  const pendN = (leaveReqs||[]).filter(r=>r.status==="pending" && !r.deleted && fd(r.doctorId)).length;
   const curTab = onApproveReq ? (tab||"reg") : "reg";
   const tabBtn = (k,t) => <button onClick={()=>setTab&&setTab(k)} style={{ flex:1, border:"none", cursor:"pointer", fontFamily:"inherit", borderRadius:11, padding:"11px 8px", fontSize:14, fontWeight:800, background:curTab===k?"var(--surface)":"transparent", color:curTab===k?C.primary:C.sub, boxShadow:curTab===k?"0 1px 4px rgba(0,0,0,.08)":"none" }}>{t}</button>;
   const apprL = apprId ? leaves.find(x=>x.id===apprId) : null;
@@ -3456,7 +3480,7 @@ function LeavesPage({ doctors, leaves, nightData, coverages, today, fd, setLeave
         </div>
         <div style={{ fontSize:11.5, color:C.sub, marginTop:8 }}>«لاحقاً» يحفظ التعديلات كمسودة — تظهر بالجدول الرسمي بعد «حفظ واعتماد».</div>
       </div>}
-      <LeaveRequestsPanel reqs={leaveReqs} nightData={nightData} fd={fd} onApproveReq={onApproveReq} onRejectReq={onRejectReq} onEditReq={onEditReq} onApproved={nid=>setApprId(nid)} />
+      <LeaveRequestsPanel reqs={leaveReqs} leaves={leaves} nightData={nightData} fd={fd} onApproveReq={onApproveReq} onRejectReq={onRejectReq} onEditReq={onEditReq} onApproved={nid=>setApprId(nid)} onEditLeave={applyLeaveEdit} onDeleteLeave={id=>del(id)} />
     </> : <>
     {formEl}
 
@@ -4749,13 +4773,17 @@ function UsersPage({ users, setUsers, doctors, currentUser, showToast }) {
 /* ═══ صفحة الطبيب: جدوله الثابت ← جدوله الشهري ← المسائي ← إجازاته السنوية ← تغطياته لغيره ← غياباته ← طلباته ═══
    البيانات من الجدول المعتمد فقط. طلب الإجازة يُحفظ منفصلاً (/app/requests) ويصل لرئيس القسم للموافقة */
 const REQ_TYPES = { annual:"إجازة سنوية", emergency:"إجازة اضطرارية", sick:"إجازة مرضية", permission:"استئذان", other:"أخرى" };
-const REQ_ST = { pending:["⏳ بانتظار رئيس القسم","var(--warnSoft)","#B7701B"], approved:["✓ تمت الموافقة","var(--okSoft)","#2F7D4F"], rejected:["✕ مرفوض","var(--dangerSoft)","#C23B3B"], cancelled:["أُلغي","var(--surface2)","#8E8A8B"] };
+/* طلب موافَق عليه لكن إجازته حُذفت لاحقاً (أو لم تعد موجودة) → حالته المعروضة «أُلغيت الإجازة» */
+const reqLeaveGone = (r, leaves) => r.status==="approved" && !(leaves||[]).some(l=>(r.leaveId!=null && l.id===r.leaveId) || (l.doctorId===r.doctorId && l.start<=r.end && r.start<=l.end));
+const reqStatus = (r, leaves) => reqLeaveGone(r,leaves) ? "removed" : r.status;
+const REQ_ST = { removed:["🗑 أُلغيت الإجازة بعد الموافقة","var(--surface2)","#8E8A8B"], pending:["⏳ بانتظار رئيس القسم","var(--warnSoft)","#B7701B"], approved:["✓ تمت الموافقة","var(--okSoft)","#2F7D4F"], rejected:["✕ مرفوض","var(--dangerSoft)","#C23B3B"], cancelled:["أُلغي","var(--surface2)","#8E8A8B"] };
 function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd, leaveReqs, saveReq, showToast }) {
   const now0 = new Date(today);
   const [mo,setMo] = useState({ y:now0.getFullYear(), m:now0.getMonth() });
   const [showForm,setShowForm] = useState(false);
   const [tab,setTab] = useState("sched"); // sched = جدولي · sum = ملخّصي
   const [rf,setRf] = useState({ type:"annual", start:"", end:"", period:"", note:"" });
+  const [editReqId,setEditReqId] = useState(null); // تعديل طلب معلّق (قبل قرار رئيس القسم فقط)
   const shiftMo = n => setMo(o=>{ const d=new Date(o.y,o.m+n,1); return { y:d.getFullYear(), m:d.getMonth() }; });
   const days = monthDays(mo.y,mo.m);
   const md = days.map(x=>x.date);
@@ -4786,7 +4814,7 @@ function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd
   const otherDays = allLeaves.filter(l=>!l.period && l.type!=="annual").reduce((a,l)=>a+workDaysIn(l),0);
   const lvType = l => l.period ? [`استئذان ${l.period==="am"?"صباح":"ظهر"}`,"var(--surface2)","var(--text)"] : l.type==="annual" ? [LEAVE_AR.annual,"var(--primarySoft)",C.primaryD] : l.type==="sick" ? [LEAVE_AR.sick,"var(--dangerSoft)","var(--dpBad)"] : l.type==="emergency" ? ["إجازة اضطرارية","var(--warnSoft)","var(--dpLv)"] : [LEAVE_AR[l.type]||"إجازة","var(--surface2)","var(--text)"];
   const absences = leaves.filter(l=>l.doctorId===id && !(l.type==="annual" && !l.period) && (l.start.startsWith(yPre)||l.end.startsWith(yPre))).sort((a,b)=>b.start.localeCompare(a.start));
-  const myReqs = (leaveReqs||[]).filter(r=>r.doctorId===id).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+  const myReqs = (leaveReqs||[]).filter(r=>r.doctorId===id && !r.deleted).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));
 
   const submit = () => {
     const isPerm = rf.type==="permission"; const end = isPerm ? rf.start : rf.end;
@@ -4794,7 +4822,11 @@ function DoctorPortal({ doctor, doctors, leaves, nightData, coverages, today, fd
     if(end<rf.start){ showToast("تاريخ النهاية قبل البداية","warn"); return; }
     if(isPerm && !rf.period){ showToast("اختر فترة الاستئذان","warn"); return; }
     if(leaves.some(l=>l.doctorId===id && l.start<=end && rf.start<=l.end && (!l.period || !isPerm || l.period===rf.period))){ showToast("لديك إجازة مسجّلة في هذه الفترة","warn"); return; }
-    if(myReqs.some(r=>r.status==="pending" && r.start<=end && rf.start<=r.end)){ showToast("لديك طلب قائم لنفس الفترة","warn"); return; }
+    if(myReqs.some(r=>r.status==="pending" && r.id!==editReqId && r.start<=end && rf.start<=r.end)){ showToast("لديك طلب قائم لنفس الفترة","warn"); return; }
+    if(editReqId){ const old=myReqs.find(r=>r.id===editReqId);
+      if(!old || old.status!=="pending"){ showToast("لا يمكن التعديل — اتخذ رئيس القسم قراره في هذا الطلب","warn"); setEditReqId(null); setShowForm(false); return; }
+      saveReq({ ...old, type:rf.type, start:rf.start, end, period:isPerm?rf.period:"", note:rf.note.trim(), editedAt:new Date().toISOString() });
+      setEditReqId(null); setRf({ type:"annual", start:"", end:"", period:"", note:"" }); setShowForm(false); showToast("✓ عُدّل الطلب"); return; }
     saveReq({ id:"r"+Date.now()+Math.floor(Math.random()*1000), doctorId:id, type:rf.type, start:rf.start, end, period:isPerm?rf.period:"", note:rf.note.trim(), status:"pending", createdAt:new Date().toISOString() });
     setRf({ type:"annual", start:"", end:"", period:"", note:"" }); setShowForm(false); showToast("✓ أُرسل الطلب لرئيس القسم");
   };
@@ -4914,7 +4946,7 @@ html[data-theme="dark"] .dp-hero{background:color-mix(in srgb,var(--primary) 26%
           <h2>د.{doctor.name}</h2>
           <div className="dp-hero-m">{rankLabel(rankOf(doctor))} · {dmyFull(today)}{hijri?` · ${hijri}`:""}</div>
         </div>
-        <button className="dp-req" onClick={()=>setShowForm(v=>!v)}>{showForm?"✕ إغلاق":"＋ طلب إجازة"}</button>
+        <button className="dp-req" onClick={()=>{ if(showForm){ setShowForm(false); setEditReqId(null); setRf({ type:"annual", start:"", end:"", period:"", note:"" }); } else setShowForm(true); }}>{showForm?"✕ إغلاق":"＋ طلب إجازة"}</button>
       </div>
       <div className="dp-stats">
         <div className="dp-stat" onClick={()=>setTab("sum")}><b>{myEves.length}</b><span>🌙 مسائي · {MONTHS[mo.m]}</span></div>
@@ -4926,7 +4958,7 @@ html[data-theme="dark"] .dp-hero{background:color-mix(in srgb,var(--primary) 26%
 
     {/* ═ نموذج طلب إجازة ═ */}
     {showForm && <div className="fade dp-card" style={{ borderColor:"var(--primary)" }}>
-      <Sec ic="📝" t="طلب إجازة جديد" sub="يصل لرئيس القسم للموافقة، ثم تُحدَّد التغطيات" />
+      <Sec ic="📝" t={editReqId?"تعديل الطلب":"طلب إجازة جديد"} sub={editReqId?"يمكن التعديل ما دام الطلب بانتظار رئيس القسم":"يصل لرئيس القسم للموافقة، ثم تُحدَّد التغطيات"} />
       <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:12 }}>
         {Object.entries(REQ_TYPES).map(([k,l])=><button key={k} onClick={()=>setRf(f=>({ ...f, type:k, period:k==="permission"?f.period:"" }))} style={{ border:`1.5px solid ${rf.type===k?C.primary:C.line}`, background:rf.type===k?"var(--primarySoft)":"var(--surface)", color:rf.type===k?C.primary:C.text, borderRadius:999, padding:"8px 14px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit" }}>{l}</button>)}
       </div>
@@ -4937,7 +4969,7 @@ html[data-theme="dark"] .dp-hero{background:color-mix(in srgb,var(--primary) 26%
       </div>
       <label style={{ ...label, marginTop:10 }}>ملاحظة (اختياري)</label>
       <textarea value={rf.note} onChange={e=>setRf(f=>({ ...f, note:e.target.value }))} placeholder="مثال: ظرف عائلي" style={{ ...sIn, minHeight:56, resize:"vertical" }} />
-      <div style={{ display:"flex", gap:8, marginTop:12 }}><button onClick={submit} style={{ ...sBtn(C.primary), flex:2 }}>إرسال الطلب</button><button onClick={()=>setShowForm(false)} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
+      <div style={{ display:"flex", gap:8, marginTop:12 }}><button onClick={submit} style={{ ...sBtn(C.primary), flex:2 }}>{editReqId?"حفظ التعديل":"إرسال الطلب"}</button><button onClick={()=>{ setShowForm(false); setEditReqId(null); setRf({ type:"annual", start:"", end:"", period:"", note:"" }); }} style={{ ...sGhost, flex:1 }}>إلغاء</button></div>
     </div>}
 
     {/* ═ قسمان: جدولي · ملخّصي ═ */}
@@ -5016,9 +5048,12 @@ html[data-theme="dark"] .dp-hero{background:color-mix(in srgb,var(--primary) 26%
 
       <div className="dp-card">
         <Sec ic="📄" t="طلباتي" sub={pendN?`${pendN} بانتظار الموافقة`:"لا طلبات معلّقة"} />
-        {myReqs.length ? myReqs.slice(0,6).map(r=>{ const st=REQ_ST[r.status]||REQ_ST.pending; return <Line key={r.id} ds={r.start} end={<div style={{ display:"flex", gap:6, alignItems:"center" }}><Pill t={st[0]} bg={st[1]} fg={st[2]} />{r.status==="pending" && <button onClick={()=>saveReq({ ...r, status:"cancelled", decidedAt:new Date().toISOString() })} style={{ ...sGhost, padding:"4px 10px", fontSize:12 }}>إلغاء</button>}</div>}>
+        {myReqs.length ? myReqs.slice(0,6).map(r=>{ const rs=reqStatus(r,leaves); const st=REQ_ST[rs]||REQ_ST.pending; return <Line key={r.id} ds={r.start} end={<div style={{ display:"flex", gap:6, alignItems:"center", flexWrap:"wrap", justifyContent:"flex-end" }}><Pill t={st[0]} bg={st[1]} fg={st[2]} /></div>}>
           <div style={{ fontWeight:800 }}>{REQ_TYPES[r.type]||r.type}</div>
           <div style={{ fontSize:12, color:C.sub, fontWeight:600 }}>{r.start===r.end?dmy(r.start):`${dmy(r.start)} ← ${dmy(r.end)}`}{r.period?` · ${perAr(r.period)}`:""}{r.status==="rejected"&&r.reason?` — ${r.reason}`:""}</div>
+          {rs==="pending" && <div style={{ display:"flex", gap:6, marginTop:6 }}>
+            <button title="تعديل الطلب" onClick={()=>{ setEditReqId(r.id); setRf({ type:r.type, start:r.start, end:r.end, period:r.period||"", note:r.note||"" }); setShowForm(true); try{ window.scrollTo({ top:0, behavior:"smooth" }); }catch(e){} }} style={{ ...sGhost, padding:"4px 10px", fontSize:12 }}>✎ تعديل</button>
+            <button title="حذف الطلب" onClick={()=>{ if(confirm("حذف هذا الطلب؟")) saveReq({ ...r, deleted:true, deletedAt:new Date().toISOString(), deletedByDoctor:true }); }} style={{ ...sGhost, padding:"4px 10px", fontSize:12, color:C.err }}>🗑 حذف</button></div>}
         </Line>; }) : <Empty0 ic="📄" t="لم ترسل أي طلب بعد" />}
       </div>
     </div>
@@ -5385,7 +5420,7 @@ function App() {
   const tInfo = analyzeDay(today, doctors, leaves, nightData, coverages, null, settings?.restRule!==false);
   const tabMap = Object.fromEntries(TABS.map(t=>[t[0],t]));
   const GRP1=["dashboard","engine","leaves","fill","doctors","stats"], GRP2=["alerts","audit","settings","users"];
-  const renderLink = id => { const t=tabMap[id]; if(!t) return null; const badge = id==="leaves"&&canApprove ? leaveReqs.filter(r=>r.status==="pending"&&fd(r.doctorId)).length : (id==="engine"&&tInfo.gaps.length ? tInfo.gaps.length : 0); return <button key={id} className={"navlink"+(page===id?" active":"")} onClick={()=>{ setPage(id); setSbOpen(false); }} title={t[1]}><Ico n={id}/><span className="nav-label">{t[1]}</span>{badge?<span className="badge">{badge}</span>:null}</button>; };
+  const renderLink = id => { const t=tabMap[id]; if(!t) return null; const badge = id==="leaves"&&canApprove ? leaveReqs.filter(r=>r.status==="pending"&&!r.deleted&&fd(r.doctorId)).length : (id==="engine"&&tInfo.gaps.length ? tInfo.gaps.length : 0); return <button key={id} className={"navlink"+(page===id?" active":"")} onClick={()=>{ setPage(id); setSbOpen(false); }} title={t[1]}><Ico n={id}/><span className="nav-label">{t[1]}</span>{badge?<span className="badge">{badge}</span>:null}</button>; };
   return <div className="shell">
     <aside className={"sidebar"+(collapsed?" collapsed":"")+(sbOpen?" open":"")}>
       <div className="brand">
