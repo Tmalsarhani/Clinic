@@ -83,6 +83,38 @@ body{background-color:var(--bg);background-image:radial-gradient(var(--dot) 1.15
 .cov,.gcov{background:#F8F3F2;border:1.5px solid #EADFDD;color:var(--primaryD)}
 .gcov .per{background:var(--primary)} .gcov .ar{color:var(--primary)}
 .dr .av{background:var(--primary)}
+
+/* ═══ الجدول الشهري: خانة اليوم قابلة للضغط + تفاصيل اليوم أسفل الجدول ═══ */
+.gc{cursor:pointer;transition:border-color .15s,box-shadow .15s;min-width:0}
+.gc.sel{border:2px solid var(--eve);box-shadow:0 0 0 3px rgba(94,90,140,.15)}
+.gc .sn,.gcov .sn{display:none}
+.gbadge{display:none}
+.det{margin-top:12px}
+.det .card{margin-bottom:0}
+.det-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:15px;font-weight:800;color:var(--ink);margin:0 2px 8px}
+.det-h small{font-size:12px;color:var(--muted);font-weight:600}
+@media(max-width:700px){
+  .wrap{padding:12px 10px 50px}
+  .hdr{padding:14px;border-radius:16px;gap:10px}
+  .hdr .lg{width:38px;height:38px;font-size:18px}
+  .hdr h1{font-size:15.5px}
+  .live{margin-inline-start:0;padding:4px 11px;font-size:11.5px}
+  .legend{font-size:12px;gap:10px}
+  .vtoggle button{padding:10px 4px;font-size:13px}
+  .grid{gap:4px}
+  .wd{font-size:11px;padding:6px 0;border-radius:8px}
+  .gc{padding:4px;min-height:64px;border-radius:10px;gap:2px}
+  .gnum{font-size:12.5px;margin-bottom:1px}
+  .gnum.today{width:20px;height:20px;font-size:11px}
+  .gc .fn,.gcov .fn{display:none}
+  .gc .sn{display:inline}
+  .gchip{font-size:11px;padding:3px 2px;border-radius:6px;margin-bottom:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+  .gcovs{display:none}
+  .gbadge{display:block;font-size:10px;font-weight:800;color:var(--primary);background:#F8F3F2;border:1px solid #EADFDD;border-radius:6px;padding:1px 4px;text-align:center}
+  .card{padding:11px}
+  .dn{min-width:44px} .dn b{font-size:18px}
+  .cov{font-size:12.5px}
+}
 </style>
 </head>
 <body>
@@ -104,6 +136,7 @@ body{background-color:var(--bg);background-image:radial-gradient(var(--dot) 1.15
     <button id="t_doc">👥 حسب الطبيب</button>
   </div>
   <div id="list"><div class="state">⏳ جارٍ تحميل الجدول المعتمد…</div></div>
+  <div id="det" class="det"></div>
   <div class="upd" id="upd"></div>
 </div>
 <script>
@@ -137,6 +170,20 @@ function renderList(y,m,fd){
   return rows.length?rows.join(""):`<div class="state">لا يوجد دوام مسائي أو تغطيات معتمدة في ${MONTHS[m]} ${y}</div>`;
 }
 
+/* الاسم المختصر للجوال: الاسم الأول (مع «عبد …» كاملة) */
+function shortN(n){ const p=String(n||"").replace(/^د\.?\s*/,"").trim().split(/\s+/); return (p[0]==="عبد"&&p[1])?p[0]+" "+p[1]:(p[0]||""); }
+let SEL=null; /* اليوم المختار في الجدول الشهري */
+function renderDay(date,fd){
+  if(!date || !DATA) return "";
+  const y=+date.slice(0,4), m=+date.slice(5,7)-1;
+  const it=dayData(y,m,fd).find(x=>x.date===date); if(!it) return "";
+  const {d,wd,docs,covs,nightCovs}=it;
+  const body = (!docs.length&&!covs.length&&!nightCovs.length) ? `<div class="empty-day">لا مسائي ولا تغطيات معتمدة في هذا اليوم</div>` :
+    `${docs.length?`<div class="chips">${docs.map(x=>`<span class="chip">🌙 د.${esc(x.name)}</span>`).join("")}</div>`:""}
+     ${covs.map(c=>`<div class="cov">🔄 ${esc(perFull(c.period))} لـ د.${esc(fd(c.absentId)?.name||"—")} يغطيها د.${esc(fd(c.coverDoctorId)?.name||"—")} <span style="color:var(--muted)">(${esc(covReason(c.absentId,c.date,c.reason,DATA.leaves))})</span></div>`).join("")}
+     ${nightCovs.map(x=>`<div class="cov">🔄 ${esc(perFull(x.sl))} لطبيب المسائي يغطيها د.${esc(x.name)}</div>`).join("")}`;
+  return `<div class="det-h"><span>${WDAY[wd]} ${d} ${MONTHS[m]}</span><small>اضغط أي يوم لعرض تفاصيله</small></div><div class="card"><div class="body">${body}</div></div>`;
+}
 function pS(p){ return p==="am"?"صباح":p==="pm"?"ظهر":p==="nextAm"?"صباح الغد":p==="evening"?"مساء":(p||""); }
 function renderGrid(y,m,fd){
   const head=WDAY.slice(0,5).map(w=>`<div class="wd">${w}</div>`).join("");
@@ -153,7 +200,7 @@ function renderGrid(y,m,fd){
     nightCovs.slice().sort((a,b)=>ord.indexOf(a.sl)-ord.indexOf(b.sl)).forEach(x=>{
       lines.push(`<div class="gcov"><span class="per">${esc(pS(x.sl))}</span>د.${esc(x.name)} <span class="ar">◂</span> مساء</div>`);
     });
-    cells+=`<div class="gc${isToday?" today":""}"><div class="gnum${isToday?" today":""}">${d}</div>${docs.map(x=>`<div class="gchip">🌙 د.${esc(x.name)}</div>`).join("")}${lines.length?`<div class="gcovs">${lines.join("")}</div>`:""}</div>`;
+    cells+=`<div class="gc${isToday?" today":""}${date===SEL?" sel":""}" data-d="${date}"><div class="gnum${isToday?" today":""}">${d}</div>${docs.map(x=>`<div class="gchip"><span class="fn">🌙 د.${esc(x.name)}</span><span class="sn">${esc(shortN(x.name))}</span></div>`).join("")}${lines.length?`<div class="gcovs">${lines.join("")}</div><div class="gbadge">🔄 ${lines.length}</div>`:""}</div>`;
   });
   return `<div class="grid">${head}${cells}</div>`;
 }
@@ -189,7 +236,12 @@ function render(){
   const y=cur.getFullYear(), m=cur.getMonth();
   $("mlabel").textContent=MONTHS[m]+" "+y;
   const fd=id=>(DATA.doctors||[]).find(d=>d.id===id);
+  const mp=`${y}-${String(m+1).padStart(2,"0")}`;
+  if(!SEL || SEL.slice(0,7)!==mp){ const t=new Date(); const ts=`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,"0")}-${String(t.getDate()).padStart(2,"0")}`;
+    const days=dayData(y,m,fd); SEL = (ts.slice(0,7)===mp && days.some(x=>x.date===ts)) ? ts : ((days.find(x=>x.docs.length||x.covs.length||x.nightCovs.length)||days[0]||{}).date||null); }
   $("list").innerHTML = viewMode==="grid"?renderGrid(y,m,fd):viewMode==="doc"?renderByDoctor(y,m,fd):renderList(y,m,fd);
+  $("det").innerHTML = viewMode==="grid" ? renderDay(SEL,fd) : "";
+  if(viewMode==="grid") document.querySelectorAll(".gc[data-d]").forEach(el=>el.onclick=()=>{ SEL=el.dataset.d; render(); if(window.innerWidth<=700){ const t=$("det"); t&&t.scrollIntoView({behavior:"smooth",block:"nearest"}); } });
 }
 async function load(){
   if(DB_URL.startsWith("PASTE")){ $("list").innerHTML=`<div class="state">⚙️ لم يُهيّأ الرابط الحي بعد.<br>افتح هذا الملف وضع DB_URL (نفس رابط القاعدة في إعدادات التطبيق).</div>`; return; }
