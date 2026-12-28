@@ -4457,6 +4457,45 @@ function FairnessPage({ doctors, leaves, nightData, coverages, today }) {
   </div>;
 }
 
+/* ═══ مراجعة الماضي: تعارضات/عيادات مكشوفة ظهرت في أيام سابقة (غالباً بعد تعديل جدول طبيب).
+   التنبيه إلزامي: يبقى ظاهراً حتى يضغط رئيس القسم أو نائبه «تجاهل»، ولا يدخل في حالة الجدول ولا أرقام المستقبل ═══ */
+function pastIssues(doctors, leaves, nightData, coverages, restRule, ignored) {
+  const ig = new Set(ignored||[]), out = [], seen = new Set();
+  const nm = id => { const d=doctors.find(x=>x.id===id); return d ? "د."+String(d.name).replace(/^د\.?\s*/,"") : "طبيب"; };
+  const dates = [...new Set([...Object.keys(nightData||{}), ...(coverages||[]).map(c=>c.date)])].filter(ds=>ds && isPastDay(ds)).sort().reverse();
+  const add = x => { if(ig.has(x.key) || seen.has(x.key)) return; seen.add(x.key); out.push(x); };
+  dates.forEach(ds=>{ const r=analyzeDay(ds,doctors,leaves,nightData,coverages,null,restRule,true);
+    (r.conflicts||[]).forEach(c=>add({ key:`c|${ds}|${c.text}`, date:ds, sev:"err", text:c.text }));
+    (r.gaps||[]).forEach(g=>add({ key:`g|${ds}|${g.period}|${g.ownerId}`, date:ds, sev:"warn", text:`عيادة ${nm(g.ownerId)} مكشوفة (${g.period==="am"?"صباح":"ظهر"}) — ${g.reason}` })); });
+  return out;
+}
+function PastReview({ doctors, leaves, nightData, coverages, settings, setSettings, showToast, logAudit, onOpen }) {
+  const [all, setAll] = useState(false);
+  const restRule = settings?.restRule!==false;
+  const list = useMemo(()=>pastIssues(doctors,leaves,nightData,coverages,restRule,settings?.ignoredPast),[doctors,leaves,nightData,coverages,restRule,settings?.ignoredPast]);
+  if(!list.length) return null;
+  const ignore = items => { setSettings(p=>({ ...p, ignoredPast:[...new Set([...((p||{}).ignoredPast||[]), ...items.map(x=>x.key)])] }));
+    logAudit&&logAudit(items.length===1 ? `تجاهل تنبيه سابق: ${items[0].text} (${dmy(items[0].date)})` : `تجاهل ${items.length} تنبيهاً في أيام سابقة`);
+    showToast(items.length===1?"✓ تم التجاهل":`✓ تم تجاهل ${items.length} تنبيهاً`); };
+  const shown = all ? list : list.slice(0,4);
+  return <div className="card fade" style={{ padding:16, marginBottom:16, border:`1.5px solid ${C.warn}` }}>
+    <div style={{ fontSize:15, fontWeight:800, color:C.text }}>⚠️ يحتاج قرارك: {list.length} تنبيه في أيام سابقة</div>
+    <div style={{ fontSize:12.5, color:C.sub, lineHeight:1.7, margin:"3px 0 10px" }}>قد يكون السبب تعديل جدول طبيب، وقد يكشف مشكلة فعلية. راجعها ثم اضغط «تجاهل». لا تؤثر على الجدول القادم.</div>
+    {shown.map(x=><div key={x.key} style={{ display:"flex", alignItems:"center", gap:10, padding:"9px 11px", borderRadius:12, background:"var(--surface2)", marginBottom:6 }}>
+      <div style={{ flex:1, minWidth:0 }}>
+        <div style={{ fontSize:12, fontWeight:800, color:x.sev==="err"?C.err:C.warn }}>{dmyFull(x.date)}</div>
+        <div style={{ fontSize:13, fontWeight:600, color:C.text, lineHeight:1.6 }}>{x.text}</div>
+      </div>
+      <button onClick={()=>ignore([x])} style={{ ...sGhost, padding:"7px 14px", fontSize:12.5, whiteSpace:"nowrap", flexShrink:0 }}>تجاهل</button>
+    </div>)}
+    <div style={{ display:"flex", gap:8, marginTop:10, flexWrap:"wrap" }}>
+      <button onClick={()=>{ if(list.length===1 || confirm(`تجاهل كل التنبيهات السابقة (${list.length})؟`)) ignore(list); }} style={{ ...sBtn(C.primary), flex:"1 1 140px" }}>تجاهل الكل ({list.length})</button>
+      {list.length>4 && <button onClick={()=>setAll(v=>!v)} style={{ ...sGhost, flex:"1 1 110px" }}>{all?"عرض أقل":`عرض الكل (${list.length})`}</button>}
+      {onOpen && <button onClick={onOpen} style={{ ...sGhost, flex:"1 1 110px" }}>فتح الجدول</button>}
+    </div>
+  </div>;
+}
+
 function AlertsPage({ doctors, leaves, nightData, coverages, today, fd, settings, onGoto }) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const now = new Date(today);
@@ -5386,6 +5425,7 @@ function App() {
   const cur = TABS.find(t=>t[0]===page);
   const subt = { dashboard:"نظرة عامة وتنبيهات", engine:"المحرك — حلول · مسائي · تغطيات", leaves:"تسجيل الإجازات وأثرها", doctors:"بيانات الأطباء وجداولهم", fill:"عيادات الإجازات السنوية · الأقل عبئاً · تصدير", stats:"ملخص · الأطباء · تقارير قابلة للطباعة", fairness:"ترتيب الأطباء حسب المساهمة", reports:"تقارير شهرية قابلة للطباعة", alerts:"تعارضات وحدود وإجازات", audit:"توثيق العمليات", settings:"الحدود والقواعد", users:"حسابات المستخدمين والصلاحيات" };
   const pageEl = <>
+      {canApprove && cloudReady && <PastReview doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} settings={settings} setSettings={setSettings} showToast={showToast} logAudit={logAudit} onOpen={page==="engine"?null:(()=>setPage("engine"))} />}
       {page==="dashboard" && <Dashboard doctors={doctors} leaves={leaves} nightData={off.nightData} coverages={off.coverages} today={today} fd={fd} onGoto={setPage} settings={settings}
         leaveReqs={leaveReqs} onOpenReqs={canApprove?(()=>{ setLeavesTab("reqs"); setPage("leaves"); }):null}
         quickLeave={(close,qid)=><LeavesPage quick initialQuickId={qid} onClose={close} onApprove={approve} doctors={doctors} leaves={leaves} nightData={nightData} coverages={coverages} today={today} fd={fd} setLeaves={setLeaves} setCoverages={setCoverages} setNight={setNight} showToast={showToast} logAudit={logAudit} settings={settings} />} />}
